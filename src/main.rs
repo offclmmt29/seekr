@@ -52,6 +52,18 @@ fn rebuild_index(app: Engine) { app.rebuild() }
 fn full_path(window: tauri::Window, app: Engine, row: usize) -> Option<String> { app.full_path(window.label(), row) }
 
 #[tauri::command(async)]
+fn full_paths(window: tauri::Window, app: Engine) -> Vec<String> { app.full_paths(window.label(), 200_000) }
+
+#[tauri::command(async)]
+fn new_window(app: tauri::AppHandle) { new_search_window(&app); }
+
+#[tauri::command(async)]
+fn exit_app(app: tauri::AppHandle, engine: Engine) {
+    engine.shutdown();
+    app.exit(0);
+}
+
+#[tauri::command(async)]
 fn delete_row(window: tauri::Window, app: Engine, row: usize) -> Result<(), String> {
     let path = app.full_path(window.label(), row).ok_or("That item is no longer in the list")?;
     trash::delete(path).map_err(|e| e.to_string())
@@ -91,6 +103,19 @@ fn shell_verb(verb: &str, path: &str) -> Result<(), String> {
 #[cfg(not(windows))]
 fn shell_verb(_: &str, _: &str) -> Result<(), String> { Err("Windows only".into()) }
 
+/// Opens another search window. It is made on its own thread so the tray or the window that asked never waits for it.
+fn new_search_window(app: &tauri::AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        let _ = WebviewWindowBuilder::new(&app, format!("search-{n}"), WebviewUrl::App("index.html".into()))
+            .title("Seekr")
+            .inner_size(1100.0, 680.0)
+            .decorations(false)
+            .build();
+    });
+}
+
 fn show_main(app: &tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
@@ -104,7 +129,7 @@ fn main() {
         // Only one Seekr at a time: starting it again just brings the window back.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
         .invoke_handler(tauri::generate_handler![
-            search, rows, statuses, set_drive_enabled, get_settings, set_auto_include, set_bookmarks, rebuild_index, full_path, delete_row, shell
+            search, rows, statuses, set_drive_enabled, get_settings, set_auto_include, set_bookmarks, rebuild_index, full_path, full_paths, new_window, exit_app, delete_row, shell
         ])
         .setup(|app| {
             let engine = Seekr::new(app.path().app_data_dir()?);
@@ -143,14 +168,7 @@ fn main() {
                 })
                 .on_menu_event(move |app, ev| match ev.id.as_ref() {
                     "show" => show_main(app),
-                    "new" => {
-                        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
-                        let _ = WebviewWindowBuilder::new(app, format!("search-{n}"), WebviewUrl::App("index.html".into()))
-                            .title("Seekr")
-                            .inner_size(1100.0, 680.0)
-                            .decorations(false)
-                            .build();
-                    }
+                    "new" => new_search_window(app),
                     "bookmarks" | "options" => {
                         show_main(app);
                         let _ = app.emit_to("main", "open-screen", ev.id.as_ref());

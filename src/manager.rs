@@ -372,6 +372,31 @@ impl Seekr {
         if e.is_gone() { None } else { Some(idx.full_path(i)) }
     }
 
+    /// Full paths of up to `cap` rows of a window's result list (used by Select All, then Copy).
+    pub fn full_paths(&self, owner: &str, cap: usize) -> Vec<String> {
+        let hits: Vec<_> = {
+            let all = self.results.lock().unwrap();
+            match all.get(owner) {
+                Some(r) if r.epoch == self.epoch.load(Ordering::Relaxed) => r.hits.iter().take(cap).copied().collect(),
+                _ => return Vec::new(),
+            }
+        };
+        let mut out = Vec::with_capacity(hits.len());
+        let mut cur: Option<(u32, Arc<DriveState>)> = None;
+        for (uid, i) in hits {
+            if cur.as_ref().map_or(true, |(u, _)| *u != uid) {
+                cur = self.drive_by_uid(uid).map(|d| (uid, d));
+            }
+            if let Some((_, d)) = &cur {
+                let idx = d.index.read().unwrap();
+                if let Some(e) = idx.entries.get(i as usize) {
+                    if !e.is_gone() { out.push(idx.full_path(i)); }
+                }
+            }
+        }
+        out
+    }
+
     /// A window was closed.
     pub fn forget(&self, owner: &str) { self.results.lock().unwrap().remove(owner); }
 

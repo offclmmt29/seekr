@@ -12,6 +12,7 @@ const bytes = (b) => (b >= 1e12 ? (b / 1e12).toFixed(1) + ' TB' : b >= 1e9 ? Mat
 const st = {
   total: 0, sel: null, sortKey: 'name', sortDir: 1, ctx: null, screen: 'main',
   settings: { auto_include: true, bookmarks: [] }, drives: [], bmSel: 0, error: '', dismissed: {}, delRow: null,
+  all: false, mn: null, showStatus: true, showPreview: false, last: null, pvKey: '',
 };
 let rowsAt = { start: 0, count: 0, rows: [] };
 let busy = false, again = false;
@@ -65,7 +66,7 @@ async function drawRows(force) {
   } else {
     el.innerHTML = rows.map((r, k) => {
       const i = start + k, ext = extOf(r);
-      return `<div class="row ${st.sel === i ? 'sel' : ''}" data-i="${i}"><div class="nm"><span class="ic ${ext}">${ext === 'fol' ? '' : esc(ext)}</span><span>${mark(r.name)}</span></div><div class="pa">${esc(r.path)}</div><div>${chip(r)}</div><div class="num sz">${kb(r.size)}</div><div class="dt">${when(r.mtime)}</div></div>`;
+      return `<div class="row ${st.all || st.sel === i ? 'sel' : ''}" data-i="${i}"><div class="nm"><span class="ic ${ext}">${ext === 'fol' ? '' : esc(ext)}</span><span>${mark(r.name)}</span></div><div class="pa">${esc(r.path)}</div><div>${chip(r)}</div><div class="num sz">${kb(r.size)}</div><div class="dt">${when(r.mtime)}</div></div>`;
     }).join('');
   }
   $('#cols').querySelectorAll('[data-sort]').forEach((e) => {
@@ -92,10 +93,15 @@ function drawStatus() {
     live = `<span class="live">Index live · ${on.length} drives (${n('ntfs')} NTFS, ${n('exfat')} exFAT${other ? ', ' + other + ' other' : ''})</span>`;
   }
   const sel = st.sel != null && rowsAt.rows[st.sel - rowsAt.start];
-  $('#stat').innerHTML = `<span>${st.total.toLocaleString()} objects</span>${sel ? `<span>1 selected: ${esc(sel.drive + ' ' + sel.path + '\\' + sel.name)}</span>` : ''}<span class="sp"></span>${live}`;
+  const picked = st.all ? `<span>${st.total.toLocaleString()} selected</span>`
+    : sel ? `<span>1 selected: ${esc(sel.drive + ' ' + sel.path + '\\' + sel.name)}</span>` : '';
+  $('#stat').innerHTML = `<span>${st.total.toLocaleString()} objects</span>${picked}<span class="sp"></span>${live}`;
+  $('#stat').style.display = st.showStatus ? '' : 'none';
+  drawPreview(sel);
   const err = $('#err');
   err.hidden = !st.error;
   err.textContent = st.error;
+  err.style.color = st.error && st.error === st.info ? '#aab0c0' : '';
   const gone = lost.find((d) => d.state === 'disconnected' && !st.dismissed[d.key]);
   $('#note').innerHTML = gone
     ? `<div class="toast" data-c="Drive notice">${esc(gone.id)} (${esc(gone.label || 'drive')}) was unplugged. Its results were removed and come back when it is reconnected.<button data-dismiss="${esc(gone.key)}">Dismiss</button></div>`
@@ -162,6 +168,110 @@ async function openScreen(name) {
   drawOverlay();
 }
 
+// ---------- menu bar ----------
+const MENUS = {
+  File: [['New Search Window', 'new'], ['Close Window', 'close'], ['-'], ['Exit', 'exit']],
+  Edit: [['Copy Full Path', 'copypath'], ['Copy Name', 'copyname'], ['Select All', 'all']],
+  View: [['Status Bar', 'v:status'], ['Preview Pane', 'v:preview']],
+  Search: [['Match Case', 't:#tcase'], ['Match Path', 't:#tpath'], ['Regular Expression', 't:#tre']],
+  Bookmarks: [['Add to Bookmarks', 'addbm'], ['Organize Bookmarks…', 'bookmarks']],
+  Tools: [['Options…', 'options']],
+  Help: [['Search Syntax', 'syntax'], ['About Seekr', 'about']],
+};
+const checked = (id) => id === 'v:status' ? st.showStatus : id === 'v:preview' ? st.showPreview : id.startsWith('t:') ? $(id.slice(2)).classList.contains('on') : false;
+
+function drawMenu() {
+  const d = $('#dd');
+  document.querySelectorAll('[data-mn]').forEach((b) => b.classList.toggle('open', b.dataset.mn === st.mn));
+  if (!st.mn) { d.hidden = true; return; }
+  const b = document.querySelector(`[data-mn="${st.mn}"]`).getBoundingClientRect();
+  d.hidden = false;
+  d.style.left = b.left + 'px';
+  d.style.top = b.bottom + 2 + 'px';
+  d.innerHTML = MENUS[st.mn].map(([t, id]) => t === '-' ? '<hr>' : `<div data-mi="${id}">${t}${checked(id) ? '<b>&#10003;</b>' : ''}</div>`).join('');
+}
+
+function flash(msg) {
+  st.error = msg; st.info = msg; drawStatus();
+  setTimeout(() => { if (st.error === msg) { st.error = ''; drawStatus(); } }, 3000);
+}
+
+function saveView() {
+  try { localStorage.setItem('seekr-view', JSON.stringify({ s: st.showStatus, p: st.showPreview })); } catch (e) { /* not saved */ }
+}
+
+async function copySelection(kind) {
+  if (st.all) {
+    const paths = await call('full_paths');
+    if (!paths.length) return flash('Nothing to copy.');
+    await navigator.clipboard.writeText((kind === 'copyname' ? paths.map((p) => p.split('\\').pop()) : paths).join('\r\n'));
+    return flash(`Copied ${paths.length.toLocaleString()} ${kind === 'copyname' ? 'names' : 'paths'}.`);
+  }
+  if (st.sel == null) return flash('Select a result first.');
+  await doAction(kind === 'copyname' ? 'Copy Name' : 'Copy Full Path');
+}
+
+async function addCurrentSearch() {
+  const q = $('#q').value;
+  st.settings = await call('get_settings');
+  st.settings.bookmarks.push({ name: q || 'Current search', query: q });
+  st.bmSel = st.settings.bookmarks.length - 1;
+  await call('set_bookmarks', { bookmarks: st.settings.bookmarks });
+  await openScreen('bookmarks');
+}
+
+async function menuAction(id) {
+  if (id.startsWith('t:')) { $(id.slice(2)).classList.toggle('on'); st.all = false; runSearch(); return; }
+  if (id === 'v:status') { st.showStatus = !st.showStatus; saveView(); drawStatus(); return; }
+  if (id === 'v:preview') { st.showPreview = !st.showPreview; st.pvKey = ''; saveView(); drawStatus(); drawRows(true); return; }
+  if (id === 'new') return call('new_window');
+  if (id === 'close') return win.close();
+  if (id === 'exit') return call('exit_app');
+  if (id === 'all') { if (!st.total) return flash('There are no results to select.'); st.all = true; st.ctx = null; drawContext(); drawRows(true); drawStatus(); return; }
+  if (id === 'copypath' || id === 'copyname') return copySelection(id);
+  if (id === 'addbm') return addCurrentSearch();
+  if (id === 'bookmarks' || id === 'options') return openScreen(id);
+  if (id === 'syntax') return showSyntax();
+  if (id === 'about') return showAbout();
+}
+
+function showSyntax() {
+  st.screen = 'modal';
+  const rows = [
+    ['report invoice', 'Both words must be in the name'], ['report|invoice', 'Either word'], ['!draft', 'Leave out names with this word'],
+    ['"annual report"', 'An exact phrase with spaces'], ['rep*t  ·  inv?ice', '* is any text, ? is one letter'], ['path:windows', 'Match the word in the whole path'],
+    ['ext:pdf;docx', 'Only these file types'], ['size:>10mb', 'Size: >, <, >=, <= or = with kb, mb or gb'], ['dm:>2026-12-01', 'Modified after a date (YYYY-MM-DD)'],
+    ['folder:  ·  file:', 'Only folders, or only files'],
+  ];
+  showModal('Search Syntax', `<table class="sx">${rows.map(([a, b]) => `<tr><td>${esc(a)}</td><td>${esc(b)}</td></tr>`).join('')}</table><div class="hint">Aa, Path and .* next to the search box switch on match case, match path and regular expressions.</div>`,
+    '<button class="btn pri" data-go="main">Close</button>');
+}
+
+async function showAbout() {
+  st.screen = 'modal';
+  let v = '';
+  try { v = ' ' + await T.app.getVersion(); } catch (e) { /* no version */ }
+  const on = st.drives.filter((d) => d.state !== 'off' && d.connected);
+  showModal('About Seekr', `<div class="abt"><div class="logo"></div><h3 style="margin:0 0 4px">Seekr${esc(v)}</h3><div class="hint" style="margin:0 0 12px">Fast file search for all your drives</div>${on.length} drives indexed · ${on.reduce((n, d) => n + d.files, 0).toLocaleString()} files</div>`,
+    '<button class="btn pri" data-go="main">Close</button>');
+}
+
+// ---------- preview pane ----------
+function drawPreview(sel) {
+  const p = $('#pv');
+  p.hidden = !st.showPreview;
+  if (!st.showPreview) return;
+  if (sel) st.last = sel;
+  const r = st.all ? null : st.sel != null ? st.last : null;
+  const key = st.all ? 'all' + st.total : r ? [r.name, r.path, r.size, r.mtime].join('|') : 'none';
+  if (key === st.pvKey) return;
+  st.pvKey = key;
+  if (st.all) { p.innerHTML = `<div class="none">${st.total.toLocaleString()} items selected</div>`; return; }
+  if (!r) { p.innerHTML = '<div class="none">Select a result to see its details.</div>'; return; }
+  const ext = extOf(r), long = r.name.includes('.') ? r.name.split('.').pop().toUpperCase() : '';
+  p.innerHTML = `<span class="ic big ${ext}">${ext === 'fol' ? '' : esc(ext)}</span><h3>${esc(r.name)}</h3><dl><dt>Location</dt><dd>${esc(r.path)}</dd><dt>Type</dt><dd>${r.is_dir ? 'Folder' : long ? esc(long) + ' file' : 'File'}</dd><dt>Size</dt><dd>${r.is_dir ? '—' : kb(r.size)}</dd><dt>Date modified</dt><dd>${esc(when(r.mtime))}</dd><dt>Drive</dt><dd>${esc(r.drive)} · ${esc(r.fs)}</dd></dl>`;
+}
+
 // ---------- right-click menu ----------
 const MENU = ['Open', 'Open Path', 'Open With…', '—', 'Copy Full Path', 'Copy Name', 'Copy Path', '—', 'Add to Bookmarks', 'Properties', '—', 'Delete'];
 
@@ -177,6 +287,7 @@ function drawContext() {
 async function doAction(action) {
   const i = st.sel;
   if (i == null) return;
+  if (st.all) { flash('Click one result first.'); return; }
   const r = rowsAt.rows[i - rowsAt.start];
   if (!r) return;
   try {
@@ -207,6 +318,11 @@ async function doAction(action) {
 // ---------- events ----------
 document.addEventListener('click', async (e) => {
   const t = e.target;
+  const mn = t.closest('[data-mn]');
+  if (mn) { st.mn = st.mn === mn.dataset.mn ? null : mn.dataset.mn; st.ctx = null; drawContext(); drawMenu(); return; }
+  const mi = t.closest('[data-mi]');
+  if (mi) { st.mn = null; drawMenu(); menuAction(mi.dataset.mi).catch((err) => flash(String(err))); return; }
+  if (st.mn) { st.mn = null; drawMenu(); }
   const go = t.closest('[data-go]');
   if (go) { await openScreen(go.dataset.go); return; }
   const sort = t.closest('[data-sort]');
@@ -247,7 +363,7 @@ document.addEventListener('click', async (e) => {
     return;
   }
   const row = t.closest('.row');
-  if (row) { st.sel = +row.dataset.i; st.ctx = null; drawRows(true); drawContext(); drawStatus(); return; }
+  if (row) { st.sel = +row.dataset.i; st.all = false; st.ctx = null; drawRows(true); drawContext(); drawStatus(); return; }
   if (st.ctx && !t.closest('#ctx')) { st.ctx = null; drawContext(); }
 });
 
@@ -256,6 +372,7 @@ $('#list').addEventListener('contextmenu', (e) => {
   if (!row) return;
   e.preventDefault();
   st.sel = +row.dataset.i;
+  st.all = false;
   st.ctx = { x: Math.min(e.clientX, innerWidth - 240), y: Math.min(e.clientY, innerHeight - 340) };
   drawRows(true);
   drawContext();
@@ -266,21 +383,22 @@ $('#list').addEventListener('dblclick', (e) => {
 });
 $('#list').addEventListener('scroll', () => drawRows(false));
 addEventListener('resize', () => drawRows(true));
-$('#q').addEventListener('input', () => { st.ctx = null; drawContext(); runSearch(); });
+$('#q').addEventListener('input', () => { st.all = false; st.ctx = null; drawContext(); runSearch(); });
 for (const id of ['#tcase', '#tpath', '#tre']) {
-  $(id).addEventListener('click', (e) => { e.currentTarget.classList.toggle('on'); runSearch(); });
+  $(id).addEventListener('click', (e) => { e.currentTarget.classList.toggle('on'); st.all = false; runSearch(); });
 }
 
 addEventListener('keydown', (e) => {
   const typing = document.activeElement === $('#q');
   if (e.ctrlKey && e.key === 'f') { e.preventDefault(); $('#q').focus(); $('#q').select(); }
-  else if (e.key === 'Escape') { if (st.screen !== 'main') openScreen('main'); st.ctx = null; drawContext(); }
+  else if (e.key === 'Escape') { if (st.screen !== 'main') openScreen('main'); st.ctx = null; st.mn = null; drawContext(); drawMenu(); }
   else if (st.screen === 'main' && !typing && st.sel != null) {
     if (e.key === 'Enter' && e.altKey) doAction('Properties');
     else if (e.key === 'Enter') doAction('Open');
     else if (e.key === 'Delete') doAction('Delete');
     else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
+      st.all = false;
       st.sel = Math.max(0, Math.min(st.total - 1, st.sel + (e.key === 'ArrowDown' ? 1 : -1)));
       const box = $('#list');
       if (st.sel * ROW < box.scrollTop) box.scrollTop = st.sel * ROW;
@@ -298,6 +416,7 @@ $('#wclose').onclick = () => win.close();
 T.event.listen('open-screen', (ev) => openScreen(ev.payload));
 
 (async () => {
+  try { const v = JSON.parse(localStorage.getItem('seekr-view') || '{}'); st.showStatus = v.s !== false; st.showPreview = !!v.p; } catch (e) { /* defaults */ }
   st.settings = await call('get_settings');
   st.drives = await call('statuses');
   await runSearch();
