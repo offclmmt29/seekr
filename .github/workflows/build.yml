@@ -1,0 +1,75 @@
+name: Build Seekr for Windows
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Tests (run on real Windows and NTFS)
+        run: cargo test --release --lib --tests
+
+      - name: Build seekr.exe
+        run: cargo build --release --features custom-protocol --bin seekr --bin seekr-cli
+
+      - name: Check that seekr.exe has no helper DLL
+        shell: pwsh
+        run: |
+          $bytes = [System.IO.File]::ReadAllBytes("target\release\seekr.exe")
+          $text = [System.Text.Encoding]::ASCII.GetString($bytes)
+          if ($text -match "WebView2Loader\.dll") { throw "seekr.exe still refers to WebView2Loader.dll" }
+          "seekr.exe size: {0:N0} bytes, no reference to WebView2Loader.dll" -f $bytes.Length
+          Get-ChildItem target\release\*.dll -ErrorAction SilentlyContinue | ForEach-Object { "dll next to exe: " + $_.Name }
+
+      - name: Speed test on the runner's C drive
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          .\target\release\seekr-cli.exe drives
+          .\target\release\seekr-cli.exe bench C:\ report "*.dll" "ext:exe size:>1mb" "path:windows system32"
+
+      - name: Start the app and take a screenshot
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "target\release\seekr.exe" -PassThru
+          Start-Sleep -Seconds 40
+          if ($p.HasExited) { throw "seekr.exe closed by itself, exit code $($p.ExitCode)" }
+          "seekr.exe is still running after 40 seconds"
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $bmp.Save("$PWD\screenshot.png")
+          # starting it a second time must not create a second copy
+          Start-Process -FilePath "target\release\seekr.exe"
+          Start-Sleep -Seconds 8
+          $n = @(Get-Process seekr -ErrorAction SilentlyContinue).Count
+          "seekr processes after a second start: $n"
+          if ($n -ne 1) { throw "expected exactly one seekr process" }
+          Get-ChildItem "$env:APPDATA\app.seekr.desktop" -ErrorAction SilentlyContinue | ForEach-Object { "saved: " + $_.Name + "  " + $_.Length }
+          Stop-Process -Id $p.Id -Force
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item target\release\seekr.exe out\seekr.exe
+          Compress-Archive -Path out\seekr.exe -DestinationPath out\seekr.zip
+          Copy-Item target\release\seekr-cli.exe out\seekr-cli.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: seekr-windows
+          path: |
+            out/seekr.exe
+            out/seekr.zip
+            out/seekr-cli.exe
+            screenshot.png
+          retention-days: 30

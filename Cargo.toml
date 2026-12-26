@@ -1,0 +1,47 @@
+[package]
+name = "seekr"
+version = "0.1.0"
+edition = "2021"
+default-run = "seekr"
+
+[lib]
+name = "seekr_engine"
+path = "src/lib.rs"
+
+[[bin]]
+name = "seekr"
+path = "src/main.rs"
+
+[[bin]]
+name = "seekr-cli"
+path = "src/bin/seekr-cli.rs"
+
+[features]
+# A release build made with plain `cargo build` needs this so the window UI is bundled into the exe.
+custom-protocol = ["tauri/custom-protocol"]
+
+[dependencies]
+rayon = "1"
+memchr = "2"
+regex = "1"
+bytemuck = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+notify = "6"
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-single-instance = "2"
+trash = "5"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Registry"] }
+
+[build-dependencies]
+tauri-build = "2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
