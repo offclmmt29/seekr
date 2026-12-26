@@ -80,7 +80,7 @@ pub struct Row {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum SortKey { Name, Path, Drive, Size, Date }
+pub enum SortKey { Name, Type, Path, Drive, Size, Date }
 
 /// The result list of one window. `epoch` says which version of the indexes it belongs to.
 struct Results {
@@ -421,6 +421,17 @@ fn sort_hits(drives: &[Arc<DriveState>], hits: &mut [(u32, u32)], key: SortKey, 
                 .then_with(|| guards[slot(a.0)].folded_or_empty(a.1).cmp(guards[slot(b.0)].folded_or_empty(b.1)))
         }),
         SortKey::Name => hits.par_sort_unstable_by(|a, b| guards[slot(a.0)].folded_or_empty(a.1).cmp(guards[slot(b.0)].folded_or_empty(b.1))),
+        SortKey::Type => {
+            // folders have no type and come first; then by extension, then by name
+            let mut keyed: Vec<(&[u8], (u32, u32))> = hits.par_iter().map(|&h| {
+                let g = &guards[slot(h.0)];
+                (if g.entries.get(h.1 as usize).map_or(true, |e| e.is_dir()) { &[][..] } else { ext_of(g.folded_or_empty(h.1)) }, h)
+            }).collect();
+            keyed.par_sort_by(|a, b| {
+                a.0.cmp(b.0).then_with(|| guards[slot(a.1 .0)].folded_or_empty(a.1 .1).cmp(guards[slot(b.1 .0)].folded_or_empty(b.1 .1)))
+            });
+            for (out, k) in hits.iter_mut().zip(keyed) { *out = k.1; }
+        }
         SortKey::Path => {
             let mut keyed: Vec<(String, (u32, u32))> = hits.par_iter().map(|&h| (fold(&guards[slot(h.0)].folder_of(h.1)), h)).collect();
             keyed.par_sort_by(|a, b| {
@@ -430,4 +441,36 @@ fn sort_hits(drives: &[Arc<DriveState>], hits: &mut [(u32, u32)], key: SortKey, 
         }
     }
     if descending { hits.reverse(); }
+    // Media and documents go first, whatever the sort; everything else (system files, folders ...) follows.
+    // The order chosen above is kept inside each of the two groups.
+    let first: Vec<bool> = hits.par_iter().map(|&(u, i)| {
+        let g = &guards[slot(u)];
+        g.entries.get(i as usize).map_or(false, |e| !e.is_dir()) && is_media_or_document(ext_of(g.folded_or_empty(i)))
+    }).collect();
+    if first.iter().any(|&b| b) && !first.iter().all(|&b| b) {
+        let mut out = Vec::with_capacity(hits.len());
+        out.extend(hits.iter().zip(&first).filter(|(_, &f)| f).map(|(h, _)| *h));
+        out.extend(hits.iter().zip(&first).filter(|(_, &f)| !f).map(|(h, _)| *h));
+        hits.copy_from_slice(&out);
+    }
+}
+
+/// The part of a lower-case name after its last dot ("" when there is none).
+pub fn ext_of(name: &[u8]) -> &[u8] {
+    match name.iter().rposition(|&b| b == b'.') { Some(i) if i + 1 < name.len() => &name[i + 1..], _ => &[] }
+}
+
+/// Pictures, video, audio and everyday documents: what people are usually looking for.
+pub fn is_media_or_document(ext: &[u8]) -> bool {
+    matches!(
+        ext,
+        // pictures
+        b"jpg" | b"jpeg" | b"png" | b"gif" | b"bmp" | b"webp" | b"tif" | b"tiff" | b"heic" | b"heif" | b"svg" | b"psd" | b"raw" | b"cr2" | b"nef" | b"arw" | b"dng"
+        // video
+        | b"mp4" | b"mkv" | b"mov" | b"avi" | b"wmv" | b"flv" | b"webm" | b"m4v" | b"mpg" | b"mpeg" | b"3gp"
+        // audio
+        | b"mp3" | b"wav" | b"flac" | b"aac" | b"ogg" | b"m4a" | b"wma" | b"opus" | b"aiff"
+        // documents
+        | b"pdf" | b"doc" | b"docx" | b"xls" | b"xlsx" | b"ppt" | b"pptx" | b"odt" | b"ods" | b"odp" | b"txt" | b"rtf" | b"md" | b"csv" | b"epub"
+    )
 }

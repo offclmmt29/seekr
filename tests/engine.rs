@@ -220,3 +220,22 @@ fn detects_real_windows_drives() {
     let d = seekr_engine::drives::detect();
     assert!(d.iter().any(|x| x.id == "C:" && x.fs.eq_ignore_ascii_case("ntfs")), "C: should be found: {d:?}");
 }
+
+#[test]
+fn media_and_documents_come_first_and_type_sorts() {
+    let t = tempfile::tempdir().unwrap();
+    make(t.path(), &["v/a/clip.mp4", "v/a/photo.JPEG", "v/a/sys.dll", "v/a/readme", "v/a/notes.pdf", "v/a/driver.sys"]);
+    let app = Seekr::new(t.path().join("data"));
+    app.sync_drives(vec![drive(&t.path().join("v"), "m", "NTFS")]);
+    assert!(app.wait_idle(Duration::from_secs(30)));
+    let names = |key, desc| {
+        let n = app.search("w", "", Opts::default(), key, desc).unwrap();
+        app.rows("w", 0, n).into_iter().map(|r| r.name).collect::<Vec<_>>()
+    };
+    // by name: media and documents first (a to z), then the rest (a to z), folders included
+    assert_eq!(names(SortKey::Name, false), ["clip.mp4", "notes.pdf", "photo.JPEG", "a", "driver.sys", "readme", "sys.dll"]);
+    // z to a: still media and documents first
+    assert_eq!(names(SortKey::Name, true), ["photo.JPEG", "notes.pdf", "clip.mp4", "sys.dll", "readme", "driver.sys", "a"]);
+    // by type: .jpeg .mp4 .pdf first, then no type (folder, readme), .dll, .sys
+    assert_eq!(names(SortKey::Type, false), ["photo.JPEG", "clip.mp4", "notes.pdf", "a", "readme", "sys.dll", "driver.sys"]);
+}

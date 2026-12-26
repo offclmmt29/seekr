@@ -17,6 +17,7 @@ type Engine<'a> = State<'a, Arc<Seekr>>;
 fn search(window: tauri::Window, app: Engine, q: String, case: bool, path: bool, regex: bool, sort: String, desc: bool) -> Result<usize, String> {
     let key = match sort.as_str() {
         "path" => SortKey::Path,
+        "type" => SortKey::Type,
         "drive" => SortKey::Drive,
         "size" => SortKey::Size,
         "date" => SortKey::Date,

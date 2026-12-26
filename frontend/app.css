@@ -18,7 +18,7 @@ button,input,select{font:inherit;color:inherit}
 .sbox input{flex:1;background:none;border:0;outline:0;font-size:15px}
 .sbox kbd{font:11px monospace;color:#7f869a;border:1px solid #2c3140;border-radius:4px;padding:1px 6px}
 .tog{display:flex;gap:6px}.tog button{background:#1a1d27;border:1px solid #2c3140;border-radius:8px;height:30px;padding:0 10px;color:#aab0c0;cursor:pointer}.tog button.on{background:rgba(46,230,166,.14);border-color:var(--ac);color:var(--ac)}
-.cols,.row{display:grid;grid-template-columns:minmax(180px,1.3fr) minmax(200px,2fr) 108px 84px 150px;align-items:center;padding:0 14px;gap:10px}
+.cols,.row{display:grid;grid-template-columns:minmax(180px,1.3fr) 64px minmax(200px,2fr) 108px 84px 150px;align-items:center;padding:0 14px;gap:10px}
 .cols{height:30px;background:#0e1015;border-top:1px solid #1e222c;border-bottom:1px solid #1e222c;color:#8e95a8;font-size:12px}
 .cols div{cursor:pointer;user-select:none}.cols div:hover{color:#fff}.cols .num,.row .num{text-align:right}
 #list{flex:1;overflow:auto;min-height:0;position:relative}
@@ -75,3 +75,4 @@ tr.off td{color:#6b7286}.ok{color:var(--ac)}.busy{color:var(--exfat)}.gone{color
 .abt{text-align:center;padding:10px 30px}.abt .logo{width:48px;height:48px;border-radius:14px;margin:0 auto 12px}.abt .logo:after{left:13px;top:13px;width:12px;height:12px;border-width:4px}
 .tabs{display:flex;gap:4px;padding:8px 16px 0;border-bottom:1px solid #22262f}.tabs button{background:none;border:0;border-bottom:2px solid transparent;padding:6px 12px;color:#8e95a8;cursor:pointer}.tabs button.on{color:var(--ac);border-color:var(--ac)}
 .upd{background:#1a1d27;border:1px solid #2c3140;border-radius:10px;padding:14px 16px}.upd b{font-size:15px}
+.row .ty{color:#aab0c0;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

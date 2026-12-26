@@ -29,6 +29,7 @@ function mark(text) {
   return words.length ? esc(text).replace(new RegExp('(' + words.join('|') + ')', 'gi'), '<mark>$1</mark>') : esc(text);
 }
 const extOf = (r) => (r.is_dir ? 'fol' : r.name.includes('.') ? r.name.split('.').pop().slice(0, 4).toLowerCase() : '');
+const typeOf = (r) => (r.is_dir ? 'Folder' : r.name.lastIndexOf('.') > 0 && r.name.lastIndexOf('.') < r.name.length - 1 ? r.name.slice(r.name.lastIndexOf('.')).toLowerCase() : '');
 const chip = (r) => `<span class="chip ${r.fs.toLowerCase() === 'exfat' ? 'exfat' : ''}"><i></i>${esc(r.drive)} <em>${esc(r.fs)}</em></span>`;
 
 async function runSearch() {
@@ -66,7 +67,7 @@ async function drawRows(force) {
   } else {
     el.innerHTML = rows.map((r, k) => {
       const i = start + k, ext = extOf(r);
-      return `<div class="row ${st.all || st.sel === i ? 'sel' : ''}" data-i="${i}"><div class="nm"><span class="ic ${ext}">${ext === 'fol' ? '' : esc(ext)}</span><span>${mark(r.name)}</span></div><div class="pa">${esc(r.path)}</div><div>${chip(r)}</div><div class="num sz">${kb(r.size)}</div><div class="dt">${when(r.mtime)}</div></div>`;
+      return `<div class="row ${st.all || st.sel === i ? 'sel' : ''}" data-i="${i}"><div class="nm"><span class="ic ${ext}">${ext === 'fol' ? '' : esc(ext)}</span><span>${mark(r.name)}</span></div><div class="ty">${esc(typeOf(r))}</div><div class="pa">${esc(r.path)}</div><div>${chip(r)}</div><div class="num sz">${kb(r.size)}</div><div class="dt">${when(r.mtime)}</div></div>`;
     }).join('');
   }
   $('#cols').querySelectorAll('[data-sort]').forEach((e) => {
