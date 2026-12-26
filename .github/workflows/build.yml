@@ -5,6 +5,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: windows-latest
@@ -33,7 +36,7 @@ jobs:
         shell: pwsh
         run: |
           .\target\release\seekr-cli.exe drives
-          .\target\release\seekr-cli.exe bench C:\ report "*.dll" "ext:exe size:>1mb" "path:windows system32"
+          .\target\release\seekr-cli.exe bench C:\Windows report "*.dll" "ext:exe size:>1mb" "path:windows system32"
 
       - name: Start the app and take a screenshot
         shell: pwsh
@@ -73,3 +76,18 @@ jobs:
             out/seekr-cli.exe
             screenshot.png
           retention-days: 30
+
+      - name: Put the finished files into the repo (dist folder)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item out\seekr.exe dist\seekr.exe
+          Copy-Item out\seekr.zip dist\seekr.zip
+          Copy-Item screenshot.png dist\startup-screenshot.png
+          Get-FileHash dist\seekr.exe -Algorithm SHA256 | ForEach-Object { "seekr.exe sha256: " + $_.Hash }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add dist
+          git commit -m "Add the built seekr.exe [skip ci]"
+          git push
