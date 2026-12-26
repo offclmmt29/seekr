@@ -11,7 +11,7 @@ const bytes = (b) => (b >= 1e12 ? (b / 1e12).toFixed(1) + ' TB' : b >= 1e9 ? Mat
 
 const st = {
   total: 0, sel: null, sortKey: 'name', sortDir: 1, ctx: null, screen: 'main',
-  settings: { auto_include: true, bookmarks: [] }, drives: [], bmSel: 0, error: '', dismissed: {}, delRow: null,
+  upd: { state: 'idle', current: '' }, settings: { auto_include: true, bookmarks: [] }, drives: [], bmSel: 0, error: '', dismissed: {}, delRow: null,
   all: false, mn: null, showStatus: true, showPreview: false, last: null, pvKey: '',
 };
 let rowsAt = { start: 0, count: 0, rows: [] };
@@ -127,6 +127,44 @@ function showModal(title, body, foot) {
   $('#ov').innerHTML = `<div class="dlg" style="min-width:420px"><div class="dh">${title}<span data-go="main">&#10005;</span></div><div class="db">${body}</div><div class="df">${foot}</div></div>`;
 }
 
+const tabs = (a) => `<div class="tabs"><button data-go="options" class="${a === 'o' ? 'on' : ''}">Indexes</button><button data-go="settings" class="${a === 's' ? 'on' : ''}">Updates</button></div>`;
+const mb = (n) => (n / 1048576).toFixed(1);
+
+function drawUpdates() {
+  const u = st.upd, cur = u.current;
+  const pill = {
+    idle: '', checking: '<span class="busy">● Checking…</span>', ok: '<span class="ok">● Up to date</span>', avail: '<span class="busy">● Update available</span>',
+    dl: '<span class="busy">● Downloading</span>', installing: '<span class="busy">● Installing</span>', fail: '<span style="color:#ff7b86">● Update failed</span>',
+  }[u.state] || '';
+  const pct = u.size ? Math.min(100, Math.floor((u.done / u.size) * 100)) : 0;
+  const body = {
+    idle: '<b>Check whether a newer version is out.</b><div class="hint">Seekr only looks when you ask it to.</div>',
+    checking: '<b>Checking for updates…</b>',
+    ok: `<b>Seekr is up to date.</b><div class="hint">You have the latest version (${esc(cur)}).</div>`,
+    avail: `<b>Version ${esc(u.latest)} is available.</b><div class="hint">Download size ${mb(u.size)} MB. Seekr installs it for you and restarts. Your index and settings are kept, so there is no need to download the installer again.</div>`,
+    dl: `<b>Downloading version ${esc(u.latest)}…</b><div class="hint">${pct}% · ${mb(u.done)} of ${mb(u.size)} MB. You can keep searching while it downloads.</div><div class="prog" style="width:100%;height:8px;margin-top:10px"><b style="width:${pct}%;background:var(--ac)"></b></div>`,
+    installing: `<b>Installing version ${esc(u.latest)}…</b><div class="hint">The download is checked. Seekr will close and open again in a moment.</div>`,
+    fail: `<b style="color:#ff7b86">Couldn’t update.</b><div class="hint">${esc(u.error)} Your current version (${esc(cur)}) still works.</div>`,
+  }[u.state] || '';
+  const btn = (k, t, pri) => `<button class="btn${pri ? ' pri' : ''}" data-upd="${k}">${t}</button>`;
+  const btns = {
+    idle: btn('check', 'Check for updates', 1), ok: btn('check', 'Check for updates', 1), checking: '',
+    avail: btn('check', 'Check for updates') + btn('install', 'Install update', 1), dl: btn('cancel', 'Cancel'), installing: '',
+    fail: btn('check', 'Check for updates') + (u.latest ? btn('install', 'Retry', 1) : ''),
+  }[u.state] || '';
+  $('#ov').className = 'show';
+  $('#ov').innerHTML = `<div class="dlg" style="width:640px"><div class="dh">Options<span data-go="main">&#10005;</span></div>${tabs('s')}<div class="db">
+ <div class="upd"><div style="display:flex;align-items:center"><div><div class="hint" style="margin:0 0 2px">Seekr version ${esc(cur)}</div>${body}</div><div style="margin-left:auto;white-space:nowrap;padding-left:16px">${pill}</div></div></div>
+ <div class="df" style="padding:12px 0 0;border:0">${btns}</div></div>
+ <div class="df"><button class="btn" data-go="main">Cancel</button><button class="btn pri" data-go="main">OK</button></div></div>`;
+}
+
+async function refreshUpdates() {
+  const before = JSON.stringify(st.upd);
+  st.upd = await call('update_status');
+  if (st.screen === 'settings' && JSON.stringify(st.upd) !== before) drawUpdates();
+}
+
 function drawOverlay() {
   const ov = $('#ov');
   if (st.screen === 'options') {
@@ -140,11 +178,13 @@ function drawOverlay() {
         : '<span class="ok">● Up to date</span>';
       return `<tr class="${dim ? 'off' : ''}"><td><div class="chk" style="margin:0" data-drive="${esc(d.key)}"><i class="${d.enabled ? '' : 'off'}">${d.enabled ? '&#10003;' : ''}</i></div></td><td>${esc(d.id)}</td><td>${esc(d.label)}</td><td>${d.removable ? 'Removable' : 'Fixed disk'}${d.total_bytes ? ' · ' + bytes(d.total_bytes) : ''}</td><td><span class="fs ${d.fs.toLowerCase() === 'exfat' ? 'exfat' : ''}">${esc(d.fs)}</span></td><td>${esc(d.method)}</td><td>${d.connected ? d.files.toLocaleString() : '—'}</td><td>${status}</td></tr>`;
     }).join('') || '<tr><td colspan="8" style="color:#7f869a">No drives found.</td></tr>';
-    ov.innerHTML = `<div class="dlg" style="width:800px"><div class="dh">Options · Indexes<span data-go="main">&#10005;</span></div><div class="db">
+    ov.innerHTML = `<div class="dlg" style="width:800px"><div class="dh">Options<span data-go="main">&#10005;</span></div>${tabs('o')}<div class="db">
  <div class="chk" id="auto"><i class="${s.auto_include ? '' : 'off'}">${s.auto_include ? '&#10003;' : ''}</i>Automatically include new drives (removable disks, HDDs and SSDs)</div>
  <table><tr><th></th><th>Drive</th><th>Label</th><th>Type</th><th>File system</th><th>Index method</th><th>Files</th><th>Status</th></tr>${rowsHtml}</table>
  <div class="hint">exFAT has no change journal. Seekr keeps a saved index, watches the drive while it is connected, and re-checks changed folders when it is reconnected.</div></div>
  <div class="df"><button class="btn" data-act="rebuild">Rebuild Index</button><span style="flex:1"></span><button class="btn pri" data-go="main">OK</button></div></div>`;
+  } else if (st.screen === 'settings') {
+    drawUpdates();
   } else if (st.screen === 'bookmarks') {
     const list = st.settings.bookmarks, b = list[st.bmSel];
     ov.className = 'show';
@@ -161,6 +201,7 @@ function drawOverlay() {
 async function openScreen(name) {
   st.ctx = null; drawContext();
   st.screen = name;
+  if (name === 'settings') st.upd = await call('update_status');
   if (name !== 'main') {
     st.settings = await call('get_settings');
     st.drives = await call('statuses');
@@ -175,7 +216,7 @@ const MENUS = {
   View: [['Status Bar', 'v:status'], ['Preview Pane', 'v:preview']],
   Search: [['Match Case', 't:#tcase'], ['Match Path', 't:#tpath'], ['Regular Expression', 't:#tre']],
   Bookmarks: [['Add to Bookmarks', 'addbm'], ['Organize Bookmarks…', 'bookmarks']],
-  Tools: [['Options…', 'options']],
+  Tools: [['Options…', 'options'], ['Check for Updates…', 'update']],
   Help: [['Search Syntax', 'syntax'], ['About Seekr', 'about']],
 };
 const checked = (id) => id === 'v:status' ? st.showStatus : id === 'v:preview' ? st.showPreview : id.startsWith('t:') ? $(id.slice(2)).classList.contains('on') : false;
@@ -231,6 +272,7 @@ async function menuAction(id) {
   if (id === 'copypath' || id === 'copyname') return copySelection(id);
   if (id === 'addbm') return addCurrentSearch();
   if (id === 'bookmarks' || id === 'options') return openScreen(id);
+  if (id === 'update') { await openScreen('settings'); await call('update_check'); setTimeout(refreshUpdates, 150); return; }
   if (id === 'syntax') return showSyntax();
   if (id === 'about') return showAbout();
 }
@@ -250,7 +292,7 @@ function showSyntax() {
 async function showAbout() {
   st.screen = 'modal';
   let v = '';
-  try { v = ' ' + await T.app.getVersion(); } catch (e) { /* no version */ }
+  try { v = ' ' + (await call('update_status')).current; } catch (e) { /* no version */ }
   const on = st.drives.filter((d) => d.state !== 'off' && d.connected);
   showModal('About Seekr', `<div class="abt"><div class="logo"></div><h3 style="margin:0 0 4px">Seekr${esc(v)}</h3><div class="hint" style="margin:0 0 12px">Fast file search for all your drives</div>${on.length} drives indexed · ${on.reduce((n, d) => n + d.files, 0).toLocaleString()} files</div>`,
     '<button class="btn pri" data-go="main">Close</button>');
@@ -331,6 +373,17 @@ document.addEventListener('click', async (e) => {
   if (dismiss) { st.dismissed[dismiss.dataset.dismiss] = 1; drawStatus(); return; }
   const item = t.closest('[data-ctx]');
   if (item) { const a = item.dataset.ctx; st.ctx = null; drawContext(); doAction(a); return; }
+  const upd = t.closest('[data-upd]');
+  if (upd) {
+    const k = upd.dataset.upd;
+    try {
+      if (k === 'check') await call('update_check');
+      else if (k === 'install') await call('update_install');
+      else if (k === 'cancel') await call('update_cancel');
+    } catch (err) { st.upd.state = 'fail'; st.upd.error = String(err); }
+    setTimeout(refreshUpdates, 150);
+    return;
+  }
   const drive = t.closest('[data-drive]');
   if (drive) {
     const d = st.drives.find((x) => x.key === drive.dataset.drive);
@@ -421,5 +474,6 @@ T.event.listen('open-screen', (ev) => openScreen(ev.payload));
   st.drives = await call('statuses');
   await runSearch();
   setInterval(poll, 1000);
+  setInterval(() => { if (st.screen === 'settings') refreshUpdates(); }, 400);
   $('#q').focus();
 })();

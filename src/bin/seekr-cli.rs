@@ -31,7 +31,19 @@ fn main() {
             }
         }
         Some("bench") if pos.len() >= 3 => bench(Path::new(pos[1]), &pos[2..], opts),
-        _ => eprintln!("usage: seekr-cli drives | search <folder> <query> | bench <folder> <query>..."),
+        Some("update-check") => {
+            let u = seekr_engine::update::Updater::new(std::env::temp_dir().join("seekr-cli-update"), seekr_engine::update::default_api());
+            u.check_now();
+            println!("{:?}", u.info());
+        }
+        Some("update-download") if pos.len() >= 2 => {
+            let u = seekr_engine::update::Updater::new(std::path::PathBuf::from(pos[1]), seekr_engine::update::default_api());
+            match u.check_anyway().and_then(|i| { println!("latest release: {} ({} bytes)", i.latest, i.size); u.download_now() }) {
+                Ok(p) => println!("downloaded and checked: {} ({} bytes)", p.display(), std::fs::metadata(&p).map_or(0, |m| m.len())),
+                Err(e) => { eprintln!("update failed: {e}"); std::process::exit(1) }
+            }
+        }
+        _ => eprintln!("usage: seekr-cli update-check | update-download <folder> | seekr-cli drives | search <folder> <query> | bench <folder> <query>..."),
     }
 }
 

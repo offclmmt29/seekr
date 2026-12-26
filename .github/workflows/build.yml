@@ -11,6 +11,8 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      SEEKR_VERSION: 1.0.${{ github.run_number }}
     steps:
       - uses: actions/checkout@v4
 
@@ -59,6 +61,14 @@ jobs:
           Get-ChildItem "$env:APPDATA\app.seekr.desktop" -ErrorAction SilentlyContinue | ForEach-Object { "saved: " + $_.Name + "  " + $_.Length }
           Stop-Process -Id $p.Id -Force
 
+      - name: Update test against the real public releases repository
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          .\target\release\seekr-cli.exe update-check
+          .\target\release\seekr-cli.exe update-download "$env:RUNNER_TEMP\upd"
+          if ($LASTEXITCODE -ne 0) { throw "update download failed" }
+
       - name: Package
         shell: pwsh
         run: |
@@ -66,6 +76,9 @@ jobs:
           Copy-Item target\release\seekr.exe out\seekr.exe
           Compress-Archive -Path out\seekr.exe -DestinationPath out\seekr.zip
           Copy-Item target\release\seekr-cli.exe out\seekr-cli.exe
+          $h = (Get-FileHash out\seekr.exe -Algorithm SHA256).Hash.ToLower()
+          "$h  seekr.exe" | Out-File -Encoding ascii -NoNewline out\seekr.exe.sha256
+          "version $env:SEEKR_VERSION, seekr.exe sha256 $h"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -74,6 +87,7 @@ jobs:
             out/seekr.exe
             out/seekr.zip
             out/seekr-cli.exe
+            out/seekr.exe.sha256
             screenshot.png
           retention-days: 30
 
@@ -84,6 +98,7 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item out\seekr.exe dist\seekr.exe
           Copy-Item out\seekr.zip dist\seekr.zip
+          Copy-Item out\seekr.exe.sha256 dist\seekr.exe.sha256
           Copy-Item screenshot.png dist\startup-screenshot.png
           Get-FileHash dist\seekr.exe -Algorithm SHA256 | ForEach-Object { "seekr.exe sha256: " + $_.Hash }
           git config user.name "github-actions[bot]"

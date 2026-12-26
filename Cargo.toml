@@ -1,6 +1,6 @@
 [package]
 name = "seekr"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 default-run = "seekr"
 
@@ -31,15 +31,18 @@ notify = "6"
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-single-instance = "2"
 trash = "5"
+ureq = { version = "2", features = ["json"] }
+sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Registry"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Registry", "Win32_System_Threading"] }
 
 [build-dependencies]
 tauri-build = "2"
 
 [dev-dependencies]
 tempfile = "3"
+sha2 = "0.10"
 
 [profile.release]
 opt-level = 3

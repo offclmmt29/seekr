@@ -7,3 +7,4 @@ pub mod query;
 pub mod scan;
 pub mod server;
 pub mod store;
+pub mod update;

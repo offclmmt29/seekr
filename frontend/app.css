@@ -73,3 +73,5 @@ tr.off td{color:#6b7286}.ok{color:var(--ac)}.busy{color:var(--exfat)}.gone{color
 .row.sel{background:#16352f;box-shadow:inset 3px 0 0 var(--ac)}
 .sx{width:100%}.sx td:first-child{font-family:monospace;color:var(--ac);white-space:nowrap;padding-right:18px}
 .abt{text-align:center;padding:10px 30px}.abt .logo{width:48px;height:48px;border-radius:14px;margin:0 auto 12px}.abt .logo:after{left:13px;top:13px;width:12px;height:12px;border-width:4px}
+.tabs{display:flex;gap:4px;padding:8px 16px 0;border-bottom:1px solid #22262f}.tabs button{background:none;border:0;border-bottom:2px solid transparent;padding:6px 12px;color:#8e95a8;cursor:pointer}.tabs button.on{color:var(--ac);border-color:var(--ac)}
+.upd{background:#1a1d27;border:1px solid #2c3140;border-radius:10px;padding:14px 16px}.upd b{font-size:15px}

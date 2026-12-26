@@ -2,6 +2,7 @@
 //! The Seekr window: the commands the UI calls, the tray icon and the window handling.
 use seekr_engine::manager::{Bookmark, DriveStatus, Row, Seekr, Settings, SortKey};
 use seekr_engine::query::Opts;
+use seekr_engine::update::{self, UpdateInfo, Updater};
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -50,6 +51,25 @@ fn rebuild_index(app: Engine) { app.rebuild() }
 
 #[tauri::command(async)]
 fn full_path(window: tauri::Window, app: Engine, row: usize) -> Option<String> { app.full_path(window.label(), row) }
+
+#[tauri::command(async)]
+fn update_status(up: State<Arc<Updater>>) -> UpdateInfo { up.info() }
+
+#[tauri::command(async)]
+fn update_check(up: State<Arc<Updater>>) { up.check(); }
+
+#[tauri::command(async)]
+fn update_cancel(up: State<Arc<Updater>>) { up.cancel(); }
+
+#[tauri::command(async)]
+fn update_install(app: tauri::AppHandle, up: State<Arc<Updater>>, engine: Engine) {
+    let engine = engine.inner().clone();
+    // when the new version is in place: save the indexes and close this copy; the new copy starts itself
+    up.install(move || {
+        engine.shutdown();
+        app.exit(0);
+    });
+}
 
 #[tauri::command(async)]
 fn full_paths(window: tauri::Window, app: Engine) -> Vec<String> { app.full_paths(window.label(), 200_000) }
@@ -125,11 +145,17 @@ fn show_main(app: &tauri::AppHandle) {
 }
 
 fn main() {
+    // A freshly updated Seekr waits for the old copy to close, then removes it.
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(pid) = args.iter().position(|a| a == "--wait-for").and_then(|i| args.get(i + 1)).and_then(|p| p.parse().ok()) {
+        update::wait_for_exit(pid);
+    }
+    update::clean_old();
     tauri::Builder::default()
         // Only one Seekr at a time: starting it again just brings the window back.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
         .invoke_handler(tauri::generate_handler![
-            search, rows, statuses, set_drive_enabled, get_settings, set_auto_include, set_bookmarks, rebuild_index, full_path, full_paths, new_window, exit_app, delete_row, shell
+            search, rows, statuses, set_drive_enabled, get_settings, set_auto_include, set_bookmarks, rebuild_index, full_path, full_paths, update_status, update_check, update_cancel, update_install, new_window, exit_app, delete_row, shell
         ])
         .setup(|app| {
             let engine = Seekr::new(app.path().app_data_dir()?);
@@ -142,6 +168,8 @@ fn main() {
                 let _ = seekr_engine::server::start(engine.clone(), port);
             }
             app.manage(engine.clone());
+            let api = std::env::var("SEEKR_UPDATE_API").unwrap_or_else(|_| update::default_api());
+            app.manage(Updater::new(app.path().app_data_dir()?.join("update"), api));
 
             let head = MenuItem::with_id(app, "head", "Seekr", false, None::<&str>)?;
             let menu = Menu::with_items(app, &[
