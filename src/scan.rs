@@ -35,11 +35,16 @@ pub fn list_folder(dir: &Path) -> Vec<Child> {
     for ent in rd.flatten() {
         let Ok(md) = ent.metadata() else { continue };
         let link = ent.file_type().map_or(false, |t| t.is_symlink()) || is_reparse_point(&md);
+        let is_dir = md.is_dir() && !link;
+        // On NTFS the time a parent lists for a folder can be an out-of-date copy, so a folder's
+        // time is always read from the folder itself. That keeps it comparable with the later
+        // re-check, which reads it the same way.
+        let mtime = if is_dir { std::fs::metadata(ent.path()).map_or_else(|_| ms(md.modified()), |m| ms(m.modified())) } else { ms(md.modified()) };
         out.push(Child {
             name: ent.file_name().to_string_lossy().into_owned(),
-            is_dir: md.is_dir() && !link,
+            is_dir,
             size: if md.is_dir() { 0 } else { md.len() },
-            mtime: ms(md.modified()),
+            mtime,
         });
     }
     out
