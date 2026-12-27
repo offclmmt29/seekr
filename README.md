@@ -13,7 +13,11 @@ The app is built only on GitHub's Windows runner (MSVC). The exe is never built 
 
 1. Open a pull request. The workflow `.github/workflows/build.yml` runs the tests, builds, checks the exe has no extra DLL, runs a speed test on `C:\Windows`, starts the app for 40 seconds with a screenshot, and checks that a second start leaves one process.
 2. The build files are an Actions artifact only. Nothing is committed to the repo and nothing is published.
-3. Releases are being moved to version tags that create a draft release for approval (next change).
+3. Releases are made from a version tag, only when Morris says "release". Tag the latest commit on `main` whose tests passed, for example `git tag v1.0.9 <sha> && git push origin v1.0.9`.
+4. The tag build refuses to run unless the commit is on `main`, its tests passed, the tag has no release yet, and the secret `SEEKR_SIGNING_KEY` is set. It then tests, builds, signs `seekr.exe` (Ed25519, `seekr.exe.sig`), checks the signature against the public key built into the app (and that a changed copy is refused), checks that Check for Updates can reach GitHub, and creates a **draft** release with `seekr.exe`, `seekr.exe.sig`, `seekr.exe.sha256` and `seekr.zip`. The notes list what changed and what was tested, with numbers.
+5. CI never publishes. Morris approves the draft and publishes it by hand. A published release is never replaced; a problem is fixed in a new, higher version.
+
+The private signing key exists only as the GitHub secret `SEEKR_SIGNING_KEY` (64 hex characters). The public key is in `src/sign.rs`. `seekr-cli sign`, `sign-pubkey` and `verify` use it.
 
 Local checks on Linux work for the engine and tests: install `libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libsoup-3.0-dev`, then `cargo check --release --tests --bins` and `cargo test --release --tests`.
 
