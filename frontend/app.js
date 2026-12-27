@@ -200,10 +200,7 @@ function drawPreview(r) {
 // ---------- menu bar ----------
 const MENUS = {
   File: [['New Search Window', 'new'], ['Close Window', 'close'], ['-'], ['Exit', 'exit']],
-  Edit: [['Copy Full Path', 'copypath'], ['Copy Name', 'copyname'], ['Select All', 'all']],
   View: [['Status Bar', 'v:status'], ['Preview Pane', 'v:preview']],
-  Search: [['Match Case', 't:#tcase'], ['Match Path', 't:#tpath'], ['Regular Expression', 't:#tre']],
-  Tools: [['Options…', 'options'], ['Check for Updates…', 'update']],
   Settings: [['Options…', 'options'], ['Check for Updates…', 'update']],
 };
 const checked = (id) => id === 'v:status' ? st.showStatus : id === 'v:preview' ? st.showPreview : id.startsWith('t:') ? $(id.slice(2)).classList.contains('on') : false;
