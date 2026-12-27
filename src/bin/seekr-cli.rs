@@ -1,6 +1,9 @@
 //! Command-line interface and speed test.
 //!   seekr-cli drives                          list the connected drives
 //!   seekr-cli search <folder> <query> [--case] [--path] [--regex]
+//!   seekr-cli sign-pubkey                     print the public key of the key in SEEKR_SIGNING_KEY
+//!   seekr-cli sign <file>                     write <file>.sig using the key in SEEKR_SIGNING_KEY
+//!   seekr-cli verify <file> <file.sig>        check a file against the key built into the app
 //!   seekr-cli bench <folder> <query>...       time a full scan, saving, loading, re-checking and searches
 use seekr_engine::index::DriveIndex;
 use seekr_engine::query::{Opts, Query};
@@ -31,6 +34,27 @@ fn main() {
             }
         }
         Some("bench") if pos.len() >= 3 => bench(Path::new(pos[1]), &pos[2..], opts),
+        Some("sign-pubkey") => {
+            match seekr_engine::sign::public_key_of(&std::env::var("SEEKR_SIGNING_KEY").unwrap_or_default()) {
+                Ok(k) => println!("{k}"),
+                Err(e) => { eprintln!("error: {e}"); std::process::exit(1); }
+            }
+        }
+        Some("sign") if pos.len() >= 2 => {
+            let data = std::fs::read(pos[1]).expect("cannot read the file");
+            match seekr_engine::sign::sign(&std::env::var("SEEKR_SIGNING_KEY").unwrap_or_default(), &data) {
+                Ok(sig) => { std::fs::write(format!("{}.sig", pos[1]), sig).expect("cannot write the signature"); println!("signed {}", pos[1]); }
+                Err(e) => { eprintln!("error: {e}"); std::process::exit(1); }
+            }
+        }
+        Some("verify") if pos.len() >= 3 => {
+            let data = std::fs::read(pos[1]).expect("cannot read the file");
+            let sig = std::fs::read_to_string(pos[2]).expect("cannot read the signature");
+            match seekr_engine::sign::verify(&data, &sig) {
+                Ok(()) => println!("signature OK"),
+                Err(e) => { eprintln!("error: {e}"); std::process::exit(1); }
+            }
+        }
         Some("update-check") => {
             let u = seekr_engine::update::Updater::new(std::env::temp_dir().join("seekr-cli-update"), seekr_engine::update::default_api());
             u.check_now();
