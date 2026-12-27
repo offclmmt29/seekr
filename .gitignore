@@ -1,2 +1,5 @@
 target/
 gen/
+dist/
+out/
+screenshot.png
