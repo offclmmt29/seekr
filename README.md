@@ -11,13 +11,9 @@ A Windows file search app: very fast search over every connected drive (NTFS and
 
 The app is built only on GitHub's Windows runner (MSVC). The exe is never built on Linux.
 
-1. Push to `main`. The workflow `.github/workflows/build.yml` runs.
-2. It runs the tests, builds, checks the exe has no extra DLL, and runs a speed test on `C:\Windows`.
-3. It starts the app for 40 seconds, takes a screenshot, and checks that a second start leaves one process.
-4. It commits the result to `dist/` (message ends with `[skip ci]`).
-5. It publishes a release `v1.0.<run number>` with three files: `seekr.exe`, `seekr.zip`, `seekr.exe.sha256`.
-
-A commit whose message contains `[skip ci]` (for example docs only) builds nothing and makes no release.
+1. Open a pull request. The workflow `.github/workflows/build.yml` runs the tests, builds, checks the exe has no extra DLL, runs a speed test on `C:\Windows`, starts the app for 40 seconds with a screenshot, and checks that a second start leaves one process.
+2. The build files are an Actions artifact only. Nothing is committed to the repo and nothing is published.
+3. Releases are being moved to version tags that create a draft release for approval (next change).
 
 Local checks on Linux work for the engine and tests: install `libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libsoup-3.0-dev`, then `cargo check --release --tests --bins` and `cargo test --release --tests`.
 
