@@ -64,7 +64,7 @@ fn bench(root: &Path, queries: &[&String], opts: Opts) {
 
     let t = Instant::now();
     let mut target = scan::Target::Own(DriveIndex::new(&display));
-    let st = scan::scan(root, &mut target, Some(&loaded), &Default::default(), &Default::default());
+    let st = scan::scan(root, &mut target, Some(&loaded), &Default::default(), &Default::default(), &Default::default());
     println!("re-check with saved index: {:.2?} (folders read {}, reused {})", t.elapsed(), st.read, st.reused);
     let _ = std::fs::remove_file(&file);
 

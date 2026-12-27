@@ -123,6 +123,7 @@ pub fn apply(drive: &DriveState, changed: HashSet<PathBuf>) {
         if let Some(e) = idx.entries.get_mut(id as usize) { e.mtime = m; }
     }
     drive.unsaved.store(true, Ordering::Relaxed);
+    drive.rev.fetch_add(1, Ordering::Relaxed);
 }
 
 /// A folder that appeared (created, copied or moved in) is read completely.

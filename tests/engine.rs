@@ -79,7 +79,7 @@ fn saved_index_and_quick_recheck() {
     std::thread::sleep(Duration::from_millis(50));
     fs::write(r.join("b/new-file.txt"), "hi").unwrap();
     let mut target = scan::Target::Own(DriveIndex::new("ROOT"));
-    let st = scan::scan(&r, &mut target, Some(&loaded), &Default::default(), &Default::default());
+    let st = scan::scan(&r, &mut target, Some(&loaded), &Default::default(), &Default::default(), &Default::default());
     let scan::Target::Own(fresh) = target else { panic!() };
     assert_eq!(st.read, 1, "only the changed folder is read again");
     assert!(st.reused >= 3);
@@ -238,4 +238,41 @@ fn media_and_documents_come_first_and_type_sorts() {
     assert_eq!(names(SortKey::Name, true), ["photo.JPEG", "notes.pdf", "clip.mp4", "sys.dll", "readme", "driver.sys", "a"]);
     // by type: .jpeg .mp4 .pdf first, then no type (folder, readme), .dll, .sys
     assert_eq!(names(SortKey::Type, false), ["photo.JPEG", "clip.mp4", "notes.pdf", "a", "readme", "sys.dll", "driver.sys"]);
+}
+
+#[test]
+fn filter_bar_and_changes_made_by_the_app() {
+    use seekr_engine::manager::Filter;
+    let t = tempfile::tempdir().unwrap();
+    make(t.path(), &["v/a/clip.mp4", "v/a/photo.jpg", "v/a/sys.dll", "v/a/notes.pdf", "v/b/readme.txt"]);
+    fs::write(t.path().join("v/a/big.pdf"), vec![0u8; 3 * 1024 * 1024]).unwrap();
+    let app = Seekr::new(t.path().join("data"));
+    app.sync_drives(vec![drive(&t.path().join("v"), "f", "NTFS")]);
+    assert!(app.wait_idle(Duration::from_secs(30)));
+    let find = |f: Filter| {
+        let n = app.search_filtered("w", "", Opts::default(), SortKey::Name, false, &f).unwrap();
+        let mut v: Vec<String> = app.rows("w", 0, n).into_iter().map(|r| r.name).collect();
+        v.sort();
+        v
+    };
+    let cat = |c: &str| Filter { cat: c.into(), ..Default::default() };
+    assert_eq!(find(cat("media")), ["clip.mp4", "photo.jpg"]);
+    assert_eq!(find(cat("docs")), ["big.pdf", "notes.pdf", "readme.txt"]);
+    assert_eq!(find(cat("folders")), ["a", "b"]);
+    assert_eq!(find(Filter { min_size: Some(1024 * 1024), ..Default::default() }), ["big.pdf"]);
+    assert_eq!(find(Filter { max_size: Some(1024 * 1024 - 1), cat: "docs".into(), ..Default::default() }), ["notes.pdf", "readme.txt"]);
+    assert_eq!(find(Filter { min_mtime: Some(i64::MAX), ..Default::default() }), Vec::<String>::new());
+    assert_eq!(find(Filter { min_mtime: Some(0), cat: "media".into(), ..Default::default() }).len(), 2);
+
+    // rename and delete done by the app show up in the index at once
+    let from = t.path().join("v/a/notes.pdf");
+    fs::rename(&from, t.path().join("v/a/minutes.pdf")).unwrap();
+    app.refresh_after_change(&[from]);
+    assert_eq!(find(cat("docs")), ["big.pdf", "minutes.pdf", "readme.txt"]);
+    let gone = t.path().join("v/a/minutes.pdf");
+    fs::remove_file(&gone).unwrap();
+    app.refresh_after_change(&[gone]);
+    assert_eq!(find(cat("docs")), ["big.pdf", "readme.txt"]);
+    let st = app.statuses();
+    assert!(st[0].rev >= 2, "the live-change counter should have moved: {}", st[0].rev);
 }

@@ -27,11 +27,14 @@ pub struct Settings {
     /// The HTTP search page. Off unless this is set to true in settings.json.
     pub http_enabled: bool,
     pub http_port: u16,
+    /// Show Seekr with a key combination that works from anywhere.
+    pub hotkey_enabled: bool,
+    pub hotkey: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { auto_include: true, disabled: vec![], bookmarks: vec![], http_enabled: false, http_port: 8080 }
+        Settings { auto_include: true, disabled: vec![], bookmarks: vec![], http_enabled: false, http_port: 8080, hotkey_enabled: true, hotkey: "Ctrl+Alt+S".into() }
     }
 }
 
@@ -45,6 +48,10 @@ pub struct DriveState {
     pub progress: AtomicU64,
     /// Size of the saved index being re-checked (0 = unknown); used for the percentage.
     pub estimate: AtomicU64,
+    /// The folder the running scan is in.
+    pub current: Mutex<String>,
+    /// Counts changes the live watcher applied, so windows know when to refresh their results.
+    pub rev: AtomicU64,
     pub unsaved: AtomicBool,
     pub cancel: AtomicBool,
     pub watcher: Mutex<Option<notify::RecommendedWatcher>>,
@@ -66,6 +73,9 @@ pub struct DriveStatus {
     pub state: String,
     pub percent: Option<u32>,
     pub method: String,
+    /// The folder being scanned (while indexing)
+    pub current: String,
+    pub rev: u64,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -81,6 +91,40 @@ pub struct Row {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SortKey { Name, Type, Path, Drive, Size, Date }
+
+/// What the filter bar asks for. Every part is optional.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Filter {
+    /// "all", "media", "docs" or "folders"
+    pub cat: String,
+    pub min_size: Option<i64>,
+    pub max_size: Option<i64>,
+    /// Earliest modified time, milliseconds since 1970
+    pub min_mtime: Option<i64>,
+}
+
+impl Filter {
+    fn is_empty(&self) -> bool {
+        matches!(self.cat.as_str(), "" | "all") && self.min_size.is_none() && self.max_size.is_none() && self.min_mtime.is_none()
+    }
+
+    fn keeps(&self, idx: &DriveIndex, i: u32) -> bool {
+        let Some(e) = idx.entries.get(i as usize) else { return false };
+        match self.cat.as_str() {
+            "folders" => if !e.is_dir() { return false },
+            "media" => if e.is_dir() || !is_media(ext_of(idx.folded_or_empty(i))) { return false },
+            "docs" => if e.is_dir() || !is_document(ext_of(idx.folded_or_empty(i))) { return false },
+            _ => {}
+        }
+        if self.min_size.is_some() || self.max_size.is_some() {
+            if e.is_dir() { return false; }
+            let s = e.size as i64;
+            if self.min_size.map_or(false, |m| s < m) || self.max_size.map_or(false, |m| s > m) { return false; }
+        }
+        self.min_mtime.map_or(true, |m| e.mtime >= m)
+    }
+}
 
 /// The result list of one window. `epoch` says which version of the indexes it belongs to.
 struct Results {
@@ -189,6 +233,8 @@ impl Seekr {
                         connected: AtomicBool::new(false),
                         scanning: AtomicBool::new(false),
                         progress: AtomicU64::new(0),
+                        current: Mutex::new(String::new()),
+                        rev: AtomicU64::new(0),
                         estimate: AtomicU64::new(0),
                         unsaved: AtomicBool::new(false),
                         cancel: AtomicBool::new(false),
@@ -237,7 +283,7 @@ impl Seekr {
             let mut target = scan::Target::Own(DriveIndex::new(&root));
             {
                 let prior = d.index.read().unwrap();
-                scan::scan(&d.info.root, &mut target, Some(&prior), &d.progress, &d.cancel);
+                scan::scan(&d.info.root, &mut target, Some(&prior), &d.progress, &d.current, &d.cancel);
             }
             if d.cancel.load(Ordering::Relaxed) {
                 false
@@ -252,7 +298,7 @@ impl Seekr {
             *d.index.write().unwrap() = DriveIndex::new(&root);
             self.epoch.fetch_add(1, Ordering::Relaxed);
             let mut target = scan::Target::Live(&d.index);
-            scan::scan(&d.info.root, &mut target, None, &d.progress, &d.cancel);
+            scan::scan(&d.info.root, &mut target, None, &d.progress, &d.current, &d.cancel);
             !d.cancel.load(Ordering::Relaxed)
         };
         if finished {
@@ -310,22 +356,29 @@ impl Seekr {
                 key: d.info.key.clone(), id: d.info.id.clone(), label: d.info.label.clone(), fs: d.info.fs.clone(),
                 removable: d.info.removable, total_bytes: d.info.total_bytes, files: d.index.read().unwrap().len() as u64,
                 enabled, connected, state: state.into(), percent, method: method.into(),
+                current: if scanning { d.current.lock().unwrap().clone() } else { String::new() },
+                rev: d.rev.load(Ordering::Relaxed),
             }
         }).collect()
     }
 
     /// Search every connected drive for `owner` (a window) and remember the result list. Returns the count.
     pub fn search(&self, owner: &str, text: &str, opts: Opts, key: SortKey, descending: bool) -> Result<usize, String> {
+        self.search_filtered(owner, text, opts, key, descending, &Filter::default())
+    }
+
+    pub fn search_filtered(&self, owner: &str, text: &str, opts: Opts, key: SortKey, descending: bool, filter: &Filter) -> Result<usize, String> {
         let q = Query::parse(text, opts)?;
         let epoch = self.epoch.load(Ordering::Relaxed);
         let drives: Vec<Arc<DriveState>> = self.drives.read().unwrap().iter().filter(|d| d.connected.load(Ordering::Relaxed)).cloned().collect();
         let mut hits: Vec<(u32, u32)> = Vec::new();
         for d in &drives {
             let idx = d.index.read().unwrap();
+            let keep = |i: &u32| filter.is_empty() || filter.keeps(&idx, *i);
             if q.is_empty() {
-                hits.extend((1..idx.entries.len() as u32).filter(|&i| !idx.entries[i as usize].is_gone()).map(|i| (d.uid, i)));
+                hits.extend((1..idx.entries.len() as u32).filter(|&i| !idx.entries[i as usize].is_gone()).filter(keep).map(|i| (d.uid, i)));
             } else {
-                hits.extend(q.run(&idx).into_iter().map(|i| (d.uid, i)));
+                hits.extend(q.run(&idx).into_iter().filter(keep).map(|i| (d.uid, i)));
             }
         }
         sort_hits(&drives, &mut hits, key, descending);
@@ -397,6 +450,18 @@ impl Seekr {
         out
     }
 
+    /// After this program changed files itself (rename, delete): bring the index up to date for their folders right away.
+    pub fn refresh_after_change(&self, paths: &[PathBuf]) {
+        let drives: Vec<Arc<DriveState>> = self.drives.read().unwrap().iter().cloned().collect();
+        for d in drives {
+            let folders: std::collections::HashSet<PathBuf> = paths.iter().filter_map(|p| p.parent()).filter(|f| f.starts_with(&d.info.root)).map(|f| f.to_path_buf()).collect();
+            if !folders.is_empty() { live::apply(&d, folders); }
+        }
+    }
+
+    /// Full paths of several rows of a window's result list.
+    pub fn paths_of(&self, owner: &str, rows: &[usize]) -> Vec<String> { rows.iter().filter_map(|&r| self.full_path(owner, r)).collect() }
+
     /// A window was closed.
     pub fn forget(&self, owner: &str) { self.results.lock().unwrap().remove(owner); }
 
@@ -445,7 +510,7 @@ fn sort_hits(drives: &[Arc<DriveState>], hits: &mut [(u32, u32)], key: SortKey, 
     // The order chosen above is kept inside each of the two groups.
     let first: Vec<bool> = hits.par_iter().map(|&(u, i)| {
         let g = &guards[slot(u)];
-        g.entries.get(i as usize).map_or(false, |e| !e.is_dir()) && is_media_or_document(ext_of(g.folded_or_empty(i)))
+        g.entries.get(i as usize).map_or(false, |e| !e.is_dir()) && { let x = ext_of(g.folded_or_empty(i)); is_media(x) || is_document(x) }
     }).collect();
     if first.iter().any(|&b| b) && !first.iter().all(|&b| b) {
         let mut out = Vec::with_capacity(hits.len());
@@ -460,17 +525,20 @@ pub fn ext_of(name: &[u8]) -> &[u8] {
     match name.iter().rposition(|&b| b == b'.') { Some(i) if i + 1 < name.len() => &name[i + 1..], _ => &[] }
 }
 
-/// Pictures, video, audio and everyday documents: what people are usually looking for.
-pub fn is_media_or_document(ext: &[u8]) -> bool {
+/// Pictures, video and audio.
+pub fn is_media(ext: &[u8]) -> bool {
     matches!(
         ext,
-        // pictures
         b"jpg" | b"jpeg" | b"png" | b"gif" | b"bmp" | b"webp" | b"tif" | b"tiff" | b"heic" | b"heif" | b"svg" | b"psd" | b"raw" | b"cr2" | b"nef" | b"arw" | b"dng"
-        // video
         | b"mp4" | b"mkv" | b"mov" | b"avi" | b"wmv" | b"flv" | b"webm" | b"m4v" | b"mpg" | b"mpeg" | b"3gp"
-        // audio
         | b"mp3" | b"wav" | b"flac" | b"aac" | b"ogg" | b"m4a" | b"wma" | b"opus" | b"aiff"
-        // documents
-        | b"pdf" | b"doc" | b"docx" | b"xls" | b"xlsx" | b"ppt" | b"pptx" | b"odt" | b"ods" | b"odp" | b"txt" | b"rtf" | b"md" | b"csv" | b"epub"
+    )
+}
+
+/// Everyday documents.
+pub fn is_document(ext: &[u8]) -> bool {
+    matches!(
+        ext,
+        b"pdf" | b"doc" | b"docx" | b"xls" | b"xlsx" | b"ppt" | b"pptx" | b"odt" | b"ods" | b"odp" | b"txt" | b"rtf" | b"md" | b"csv" | b"epub"
     )
 }

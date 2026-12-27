@@ -78,7 +78,17 @@ pub struct Stats {
 }
 
 /// Scan `root` into `target`, whose entry 0 must be the (still empty) root.
-pub fn scan(root: &Path, target: &mut Target, prior: Option<&DriveIndex>, progress: &AtomicU64, cancel: &AtomicBool) -> Stats {
+/// Reading folders is mostly waiting for the disk, so many more reads than cores are kept in flight.
+fn pool() -> &'static rayon::ThreadPool {
+    static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+        rayon::ThreadPoolBuilder::new().num_threads((cores * 4).clamp(16, 64)).build().expect("scan thread pool")
+    })
+}
+
+/// `current` is told which folder the scan is in, for the status bar.
+pub fn scan(root: &Path, target: &mut Target, prior: Option<&DriveIndex>, progress: &AtomicU64, current: &std::sync::Mutex<String>, cancel: &AtomicBool) -> Stats {
     let table = prior.map(|p| p.children_table());
     let root_time = ms(std::fs::metadata(root).and_then(|m| m.modified()));
     target.edit(|i| i.entries[0].mtime = root_time);
@@ -86,7 +96,8 @@ pub fn scan(root: &Path, target: &mut Target, prior: Option<&DriveIndex>, progre
     let mut stats = Stats { read: 0, reused: 0 };
 
     while !level.is_empty() && !cancel.load(Ordering::Relaxed) {
-        let listed: Vec<(Vec<Child>, bool)> = level
+        if let Some(w) = level.first() { *current.lock().unwrap() = w.path.to_string_lossy().into_owned(); }
+        let listed: Vec<(Vec<Child>, bool)> = pool().install(|| level
             .par_iter()
             .map(|w| {
                 if let (Some(p), Some((start, list)), Some(sid)) = (prior, table.as_ref(), w.saved_id) {
@@ -112,7 +123,7 @@ pub fn scan(root: &Path, target: &mut Target, prior: Option<&DriveIndex>, progre
                 }
                 (list_folder(&w.path), false)
             })
-            .collect();
+            .collect());
 
         let mut next = Vec::new();
         target.edit(|idx| {
@@ -147,7 +158,7 @@ pub fn scan(root: &Path, target: &mut Target, prior: Option<&DriveIndex>, progre
 /// A fresh index of `root` (used by the command-line tool and the tests).
 pub fn scan_new(root: &Path, display: &str) -> DriveIndex {
     let mut target = Target::Own(DriveIndex::new(display));
-    scan(root, &mut target, None, &AtomicU64::new(0), &AtomicBool::new(false));
+    scan(root, &mut target, None, &AtomicU64::new(0), &std::sync::Mutex::new(String::new()), &AtomicBool::new(false));
     match target {
         Target::Own(i) => i,
         Target::Live(_) => unreachable!(),

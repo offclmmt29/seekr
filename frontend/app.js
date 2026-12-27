@@ -8,16 +8,50 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => '&#' + c.charCodeAt(0) + 
 const kb = (b) => (b < 0 ? '' : Math.ceil(b / 1024).toLocaleString() + ' KB');
 const when = (ms) => (ms ? new Date(ms).toLocaleString([], { year: 'numeric', month: '2-digit', day: '2-digit', hour: 'numeric', minute: '2-digit' }) : '');
 const bytes = (b) => (b >= 1e12 ? (b / 1e12).toFixed(1) + ' TB' : b >= 1e9 ? Math.round(b / 1e9) + ' GB' : b ? Math.round(b / 1e6) + ' MB' : '');
+const mb = (n) => (n / 1048576).toFixed(1);
 
 const st = {
-  total: 0, sel: null, sortKey: 'name', sortDir: 1, ctx: null, screen: 'main',
-  upd: { state: 'idle', current: '' }, settings: { auto_include: true, bookmarks: [] }, drives: [], bmSel: 0, error: '', dismissed: {}, delRow: null,
-  all: false, mn: null, showStatus: true, showPreview: false, last: null, pvKey: '',
+  total: 0, sortKey: 'name', sortDir: 1, ctx: null, screen: 'main', mn: null,
+  // selection: row numbers in the result list; `all` means every row
+  sels: [], all: false, foc: null, anc: null, kb: false, ren: null,
+  del: null, props: null,
+  flt: { cat: 'all', size: 'any', date: 'any' },
+  settings: { auto_include: true, bookmarks: [], hotkey_enabled: true, hotkey: 'Ctrl+Alt+S' },
+  drives: [], bmSel: 0, error: '', info: '', dismissed: {}, rev: 0,
+  upd: { state: 'idle', current: '' },
+  hkrec: false, hkwarn: '', showStatus: true, showPreview: false, pvKey: '',
 };
 let rowsAt = { start: 0, count: 0, rows: [] };
-let busy = false, again = false;
+let busy = false, again = false, drawing = false;
+
+// ---------- selection ----------
+const isSel = (i) => st.all || st.sels.includes(i);
+const selCount = () => (st.all ? st.total : st.sels.length);
+const selRows = () => (st.all ? Array.from({ length: st.total }, (_, i) => i) : [...st.sels].sort((a, b) => a - b));
+const selOne = (i) => { st.all = false; st.sels = [i]; st.foc = i; st.anc = i; };
+const selToggle = (i) => { st.all = false; st.sels = st.sels.includes(i) ? st.sels.filter((x) => x !== i) : [...st.sels, i]; st.foc = i; st.anc = i; };
+function selRange(i) {
+  const a = st.anc == null ? (st.foc == null ? i : st.foc) : st.anc, lo = Math.min(a, i), hi = Math.max(a, i);
+  st.all = false;
+  st.sels = Array.from({ length: hi - lo + 1 }, (_, k) => lo + k);
+  st.foc = i;
+}
+const selClear = () => { st.all = false; st.sels = []; st.foc = null; st.anc = null; };
+const rowAt = (i) => (i == null ? null : rowsAt.rows[i - rowsAt.start]);
 
 // ---------- results ----------
+function filterArgs() {
+  const f = { cat: st.flt.cat };
+  if (st.flt.size === 's') f.max_size = 1048575;
+  else if (st.flt.size === 'm') { f.min_size = 1048576; f.max_size = 104857600; }
+  else if (st.flt.size === 'l') f.min_size = 104857601;
+  const now = new Date();
+  if (st.flt.date === 'today') f.min_mtime = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  else if (st.flt.date === 'week') f.min_mtime = now.getTime() - 7 * 864e5;
+  else if (st.flt.date === 'month') f.min_mtime = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+  return f;
+}
+
 function mark(text) {
   if ($('#tre').classList.contains('on')) return esc(text);
   const words = $('#q').value.split(/\s+/)
@@ -28,8 +62,14 @@ function mark(text) {
     .map((w) => esc(w).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   return words.length ? esc(text).replace(new RegExp('(' + words.join('|') + ')', 'gi'), '<mark>$1</mark>') : esc(text);
 }
-const extOf = (r) => (r.is_dir ? 'fol' : r.name.includes('.') ? r.name.split('.').pop().slice(0, 4).toLowerCase() : '');
-const typeOf = (r) => (r.is_dir ? 'Folder' : r.name.lastIndexOf('.') > 0 && r.name.lastIndexOf('.') < r.name.length - 1 ? r.name.slice(r.name.lastIndexOf('.')).toLowerCase() : '');
+// "report.pdf" -> base "report", ext ".pdf". Folders and names like ".gitignore" have no extension.
+function splitName(r) {
+  const dot = r.name.lastIndexOf('.');
+  if (r.is_dir || dot <= 0 || dot === r.name.length - 1) return [r.name, ''];
+  return [r.name.slice(0, dot), r.name.slice(dot)];
+}
+const extOf = (r) => (r.is_dir ? 'fol' : splitName(r)[1].slice(1, 5).toLowerCase());
+const typeOf = (r) => (r.is_dir ? 'Folder' : splitName(r)[1].toLowerCase());
 const chip = (r) => `<span class="chip ${r.fs.toLowerCase() === 'exfat' ? 'exfat' : ''}"><i></i>${esc(r.drive)} <em>${esc(r.fs)}</em></span>`;
 
 async function runSearch() {
@@ -38,13 +78,15 @@ async function runSearch() {
   try {
     do {
       again = false;
+      const before = st.total;
       try {
         st.total = await call('search', {
           q: $('#q').value, case: $('#tcase').classList.contains('on'), path: $('#tpath').classList.contains('on'),
-          regex: $('#tre').classList.contains('on'), sort: st.sortKey, desc: st.sortDir < 0,
+          regex: $('#tre').classList.contains('on'), sort: st.sortKey, desc: st.sortDir < 0, filter: filterArgs(),
         });
         st.error = '';
       } catch (e) { st.error = String(e); }
+      if (st.total !== before) selClear();
       $('#sp').style.height = st.total * ROW + 'px';
       await drawRows(true);
     } while (again);
@@ -61,18 +103,27 @@ async function drawRows(force) {
   rowsAt = { start, count, rows };
   const el = $('#rows');
   el.style.top = start * ROW + 'px';
+  drawing = true;
   if (!st.total) {
     const q = $('#q').value;
-    el.innerHTML = `<div class="empty"><b>${q ? 'No results for "' + esc(q) + '"' : 'Nothing indexed yet'}</b>${q ? 'Check the spelling, or search by path. All connected drives were searched.' : 'Connect a drive or wait for indexing to start.'}</div>`;
+    el.innerHTML = `<div class="empty"><b>${q ? 'No results for "' + esc(q) + '"' : 'No results'}</b>${q ? 'Check the spelling or the filters. All connected drives were searched.' : 'Connect a drive or wait for indexing to start.'}</div>`;
   } else {
     el.innerHTML = rows.map((r, k) => {
-      const i = start + k, ext = extOf(r);
-      return `<div class="row ${st.all || st.sel === i ? 'sel' : ''}" data-i="${i}"><div class="nm"><span class="ic ${ext}">${ext === 'fol' ? '' : esc(ext)}</span><span>${mark(r.name)}</span></div><div class="ty">${esc(typeOf(r))}</div><div class="pa">${esc(r.path)}</div><div>${chip(r)}</div><div class="num sz">${kb(r.size)}</div><div class="dt">${when(r.mtime)}</div></div>`;
+      const i = start + k, ext = extOf(r), [base, raw] = splitName(r), sel = isSel(i);
+      const name = st.ren === i
+        ? `<span class="ic ${ext}">${ext === 'fol' ? '' : esc(ext)}</span><input class="ren" value="${esc(base)}" aria-label="New name"><span class="rext">${esc(raw)}</span>`
+        : `<span class="ic ${ext}">${ext === 'fol' ? '' : esc(ext)}</span><span>${mark(base)}</span>`;
+      return `<div class="row${sel ? ' sel' : ''}${st.foc === i ? ' foc' : ''}" data-i="${i}" aria-selected="${sel}"><div class="nm">${name}</div><div class="ty">${esc(typeOf(r))}</div><div class="pa">${esc(r.path)}</div><div>${chip(r)}</div><div class="num sz">${kb(r.size)}</div><div class="dt">${when(r.mtime)}</div></div>`;
     }).join('');
   }
+  $('#list').classList.toggle('kb', st.kb);
   $('#cols').querySelectorAll('[data-sort]').forEach((e) => {
-    e.textContent = e.textContent.replace(/ [▲▼]$/, '') + (e.dataset.sort === st.sortKey ? (st.sortDir > 0 ? ' ▲' : ' ▼') : '');
+    e.firstChild.nodeValue = e.firstChild.nodeValue.replace(/ [▲▼]$/, '') + (e.dataset.sort === st.sortKey ? (st.sortDir > 0 ? ' ▲' : ' ▼') : '');
   });
+  document.querySelectorAll('[data-cat]').forEach((b) => b.classList.toggle('on', b.dataset.cat === st.flt.cat));
+  document.querySelectorAll('[data-flt]').forEach((s) => { s.value = st.flt[s.dataset.flt]; });
+  if (st.ren != null) { const inp = el.querySelector('.ren'); if (inp) { inp.focus(); inp.select(); } }
+  drawing = false;
 }
 
 function drawStatus() {
@@ -82,10 +133,8 @@ function drawStatus() {
   const scanning = on.find((d) => d.state === 'indexing');
   let live;
   if (scanning) {
-    const part = scanning.percent != null
-      ? ` ${scanning.percent}% <span class="prog"><b style="width:${scanning.percent}%"></b></span>`
-      : ` · ${scanning.files.toLocaleString()} files so far`;
-    live = `<span class="live warn">Indexing ${esc(scanning.id)} (${esc(scanning.fs)})${part} · results appear as the scan goes</span>`;
+    const part = scanning.percent != null ? ` · ${scanning.percent}% <span class="prog"><b style="width:${scanning.percent}%"></b></span>` : '';
+    live = `<span class="live warn">Scanning ${esc(scanning.current || scanning.id)} · ${scanning.files.toLocaleString()} files${part} · results appear as the scan goes</span>`;
   } else if (lost.length) {
     live = `<span class="live warn">${on.length} drives indexed · ${lost.map((d) => esc(d.id)).join(', ')} disconnected</span>`;
   } else {
@@ -93,43 +142,121 @@ function drawStatus() {
     const other = on.length - n('ntfs') - n('exfat');
     live = `<span class="live">Index live · ${on.length} drives (${n('ntfs')} NTFS, ${n('exfat')} exFAT${other ? ', ' + other + ' other' : ''})</span>`;
   }
-  const sel = st.sel != null && rowsAt.rows[st.sel - rowsAt.start];
-  const picked = st.all ? `<span>${st.total.toLocaleString()} selected</span>`
-    : sel ? `<span>1 selected: ${esc(sel.drive + ' ' + sel.path + '\\' + sel.name)}</span>` : '';
+  const n = selCount(), one = !st.all && n === 1 ? rowAt(st.sels[0]) : null;
+  let picked = '';
+  if (one) picked = `<span>1 selected: ${esc(one.path + '\\' + one.name)}</span>`;
+  else if (n > 1) {
+    const rs = st.all ? [] : st.sels.map(rowAt);
+    const size = rs.length && rs.every(Boolean) ? ' · ' + (kb(rs.reduce((a, r) => a + Math.max(0, r.size), 0)) || '0 KB') : '';
+    picked = `<span>${n.toLocaleString()} selected${size}</span>`;
+  }
   $('#stat').innerHTML = `<span>${st.total.toLocaleString()} objects</span>${picked}<span class="sp"></span>${live}`;
   $('#stat').style.display = st.showStatus ? '' : 'none';
-  drawPreview(sel);
   const err = $('#err');
   err.hidden = !st.error;
   err.textContent = st.error;
   err.style.color = st.error && st.error === st.info ? '#aab0c0' : '';
   const gone = lost.find((d) => d.state === 'disconnected' && !st.dismissed[d.key]);
   $('#note').innerHTML = gone
-    ? `<div class="toast" data-c="Drive notice">${esc(gone.id)} (${esc(gone.label || 'drive')}) was unplugged. Its results were removed and come back when it is reconnected.<button data-dismiss="${esc(gone.key)}">Dismiss</button></div>`
+    ? `<div class="toast">${esc(gone.id)} (${esc(gone.label || 'drive')}) was unplugged. Its results were removed and come back when it is reconnected.<button data-dismiss="${esc(gone.key)}">Dismiss</button></div>`
     : '';
+  drawPreview(one || rowAt(st.foc));
+}
+
+function flash(msg) {
+  st.error = msg; st.info = msg; drawStatus();
+  setTimeout(() => { if (st.error === msg) { st.error = ''; drawStatus(); } }, 3500);
 }
 
 async function poll() {
-  const sig = (ds) => JSON.stringify(ds.map((d) => [d.key, d.state, d.percent]));
-  const before = sig(st.drives);
+  const sig = (ds) => JSON.stringify(ds.map((d) => [d.key, d.state, d.percent, d.current]));
+  const before = sig(st.drives), beforeRev = st.rev;
   try { st.drives = await call('statuses'); } catch (e) { return; }
+  st.rev = st.drives.reduce((n, d) => n + d.rev, 0);
   for (const d of st.drives) if (d.connected) delete st.dismissed[d.key];
   const scanning = st.drives.some((d) => d.state === 'indexing');
-  if (scanning || before !== sig(st.drives)) {
-    if (st.screen === 'main') await runSearch();
+  // files changed on disk (the live watcher) or the scan moved on: show the new results
+  if (scanning || before !== sig(st.drives) || st.rev !== beforeRev) {
+    if (st.screen === 'main' && st.ren == null) await runSearch();
     if (st.screen === 'options') drawOverlay();
   }
   drawStatus();
 }
 
-// ---------- dialogs ----------
-function showModal(title, body, foot) {
-  $('#ov').className = 'show';
-  $('#ov').innerHTML = `<div class="dlg" style="min-width:420px"><div class="dh">${title}<span data-go="main">&#10005;</span></div><div class="db">${body}</div><div class="df">${foot}</div></div>`;
+// ---------- preview pane ----------
+function drawPreview(r) {
+  const p = $('#pv');
+  p.hidden = !st.showPreview;
+  if (!st.showPreview) return;
+  const key = selCount() > 1 ? 'many' + selCount() : r ? [r.name, r.path, r.size, r.mtime].join('|') : 'none';
+  if (key === st.pvKey) return;
+  st.pvKey = key;
+  if (selCount() > 1) { p.innerHTML = `<div class="none">${selCount().toLocaleString()} items selected</div>`; return; }
+  if (!r) { p.innerHTML = '<div class="none">Select a result to see its details.</div>'; return; }
+  const ext = extOf(r);
+  p.innerHTML = `<span class="ic big ${ext}">${ext === 'fol' ? '' : esc(ext)}</span><h3>${esc(r.name)}</h3><dl><dt>Location</dt><dd>${esc(r.path)}</dd><dt>Type</dt><dd>${r.is_dir ? 'Folder' : esc(typeOf(r) || 'File')}</dd><dt>Size</dt><dd>${r.is_dir ? '—' : kb(r.size)}</dd><dt>Date modified</dt><dd>${esc(when(r.mtime))}</dd><dt>Drive</dt><dd>${esc(r.drive)} · ${esc(r.fs)}</dd></dl>`;
 }
 
-const tabs = (a) => `<div class="tabs"><button data-go="options" class="${a === 'o' ? 'on' : ''}">Indexes</button><button data-go="settings" class="${a === 's' ? 'on' : ''}">Updates</button></div>`;
-const mb = (n) => (n / 1048576).toFixed(1);
+// ---------- menu bar ----------
+const MENUS = {
+  File: [['New Search Window', 'new'], ['Close Window', 'close'], ['-'], ['Exit', 'exit']],
+  Edit: [['Copy Full Path', 'copypath'], ['Copy Name', 'copyname'], ['Select All', 'all']],
+  View: [['Status Bar', 'v:status'], ['Preview Pane', 'v:preview']],
+  Search: [['Match Case', 't:#tcase'], ['Match Path', 't:#tpath'], ['Regular Expression', 't:#tre']],
+  Tools: [['Options…', 'options'], ['Check for Updates…', 'update']],
+  Settings: [['Options…', 'options'], ['Check for Updates…', 'update']],
+};
+const checked = (id) => id === 'v:status' ? st.showStatus : id === 'v:preview' ? st.showPreview : id.startsWith('t:') ? $(id.slice(2)).classList.contains('on') : false;
+const saved = () => st.settings.bookmarks;
+
+function drawMenu() {
+  const d = $('#dd');
+  document.querySelectorAll('[data-mn]').forEach((b) => b.classList.toggle('open', b.dataset.mn === st.mn));
+  if (!st.mn) { d.hidden = true; return; }
+  const b = document.querySelector(`[data-mn="${st.mn}"]`).getBoundingClientRect();
+  d.hidden = false;
+  d.style.left = b.left + 'px';
+  d.style.top = b.bottom + 2 + 'px';
+  if (st.mn === 'Bookmarks') {
+    const q = $('#q').value, has = saved().some((x) => x.query === q), list = saved();
+    d.style.minWidth = '270px';
+    d.innerHTML = `<div data-mi="savesearch" class="${q && !has ? '' : 'dis'}">${has ? 'This search is saved ✓' : 'Save this search'}</div><hr>`
+      + (list.length ? list.map((x, i) => `<div class="bi" data-run="${i}">${esc(x.name)}<small>${esc(x.query)}</small><span class="x" data-bmdel="${i}" title="Remove">&#10005;</span></div>`).join('') : '<div class="dis">No saved searches</div>')
+      + '<hr><div data-mi="bookmarks">Organize Bookmarks…</div>';
+    return;
+  }
+  d.style.minWidth = '200px';
+  d.innerHTML = MENUS[st.mn].map(([t, id]) => t === '-' ? '<hr>' : `<div data-mi="${id}">${t}${checked(id) ? '<b>&#10003;</b>' : ''}</div>`).join('');
+}
+
+function saveView() {
+  try { localStorage.setItem('seekr-view', JSON.stringify({ s: st.showStatus, p: st.showPreview })); } catch (e) { /* not saved */ }
+}
+
+async function saveBookmarks() { await call('set_bookmarks', { bookmarks: saved() }); }
+
+async function menuAction(id) {
+  if (id.startsWith('t:')) { $(id.slice(2)).classList.toggle('on'); runSearch(); return; }
+  if (id === 'v:status') { st.showStatus = !st.showStatus; saveView(); drawStatus(); return; }
+  if (id === 'v:preview') { st.showPreview = !st.showPreview; st.pvKey = ''; saveView(); drawStatus(); drawRows(true); return; }
+  if (id === 'new') return call('new_window');
+  if (id === 'close') return win.close();
+  if (id === 'exit') return call('exit_app');
+  if (id === 'all') { if (!st.total) return flash('There are no results to select.'); st.all = true; st.foc = st.foc ?? 0; st.anc = st.foc; st.ctx = null; drawContext(); drawRows(true); drawStatus(); return; }
+  if (id === 'copypath') return copyRows('path');
+  if (id === 'copyname') return copyRows('name');
+  if (id === 'savesearch') {
+    const q = $('#q').value;
+    if (q && !saved().some((x) => x.query === q)) { saved().push({ name: q, query: q }); await saveBookmarks(); }
+    drawMenu();
+    return 'keep';
+  }
+  if (id === 'bookmarks' || id === 'options' || id === 'general') return openScreen(id);
+  if (id === 'update') { await openScreen('settings'); await call('update_check'); setTimeout(refreshUpdates, 150); }
+}
+
+// ---------- dialogs ----------
+const tabs = (a) => `<div class="tabs"><button data-go="options" class="${a === 'o' ? 'on' : ''}">Indexes</button><button data-go="general" class="${a === 'g' ? 'on' : ''}">General</button><button data-go="settings" class="${a === 's' ? 'on' : ''}">Updates</button></div>`;
 
 function drawUpdates() {
   const u = st.upd, cur = u.current;
@@ -166,8 +293,23 @@ async function refreshUpdates() {
   if (st.screen === 'settings' && JSON.stringify(st.upd) !== before) drawUpdates();
 }
 
+const hkParts = () => st.settings.hotkey.split('+');
+
 function drawOverlay() {
   const ov = $('#ov');
+  if (st.screen === 'main' && st.del) {
+    const n = st.del.length, one = n === 1 ? rowAt(st.del[0]) : null;
+    ov.className = 'show';
+    ov.innerHTML = `<div class="dlg" style="width:420px"><div class="dh">Delete ${n === 1 ? 'this file' : n.toLocaleString() + ' items'}?<span data-dl="cancel">&#10005;</span></div><div class="db">${n === 1 ? `Move <b>${esc(one ? one.name : 'this item')}</b> to the Recycle Bin?` : `Move ${n.toLocaleString()} selected items to the Recycle Bin?`}<div class="hint">You can restore them from the Recycle Bin.</div></div><div class="df"><button class="btn" data-dl="cancel">Cancel</button><button class="btn dng" data-dl="ok">Delete</button></div></div>`;
+    return;
+  }
+  if (st.screen === 'main' && st.props != null) {
+    const r = st.props;
+    const d = st.drives.find((x) => x.id === r.drive);
+    ov.className = 'show';
+    ov.innerHTML = `<div class="dlg" style="width:460px"><div class="dh">Properties<span data-pr="close">&#10005;</span></div><div class="db"><table class="pr"><tr><td>Name</td><td>${esc(r.name)}</td></tr><tr><td>Type</td><td>${r.is_dir ? 'Folder' : esc(typeOf(r) || 'File') + (typeOf(r) ? ' file' : '')}</td></tr><tr><td>Location</td><td>${esc(r.path)}</td></tr><tr><td>Drive</td><td>${esc(r.drive)} ${esc(d && d.label ? d.label : '')} · ${esc(r.fs)}</td></tr><tr><td>Size</td><td>${r.is_dir ? '—' : kb(r.size)}</td></tr><tr><td>Modified</td><td>${esc(when(r.mtime))}</td></tr></table></div><div class="df"><button class="btn pri" data-pr="close">Close</button></div></div>`;
+    return;
+  }
   if (st.screen === 'options') {
     const s = st.settings;
     ov.className = 'show';
@@ -184,16 +326,25 @@ function drawOverlay() {
  <table><tr><th></th><th>Drive</th><th>Label</th><th>Type</th><th>File system</th><th>Index method</th><th>Files</th><th>Status</th></tr>${rowsHtml}</table>
  <div class="hint">exFAT has no change journal. Seekr keeps a saved index, watches the drive while it is connected, and re-checks changed folders when it is reconnected.</div></div>
  <div class="df"><button class="btn" data-act="rebuild">Rebuild Index</button><span style="flex:1"></span><button class="btn pri" data-go="main">OK</button></div></div>`;
+  } else if (st.screen === 'general') {
+    const s = st.settings;
+    ov.className = 'show';
+    ov.innerHTML = `<div class="dlg" style="width:640px"><div class="dh">Options<span data-go="main">&#10005;</span></div>${tabs('g')}<div class="db">
+ <div class="chk" data-hk="toggle" style="cursor:pointer"><i class="${s.hotkey_enabled ? '' : 'off'}">${s.hotkey_enabled ? '&#10003;' : ''}</i>Show Seekr with a global hotkey</div>
+ <div class="hkrow ${st.hkrec ? 'rec' : ''}" style="${s.hotkey_enabled ? '' : 'opacity:.5'}">${st.hkrec ? '<span style="color:var(--ac)">Press the new shortcut…</span><button class="btn" style="margin-left:auto" data-hk="cancel">Cancel</button>' : `<span>${hkParts().map((k) => `<kbd class="k">${esc(k)}</kbd>`).join('')}</span><button class="btn" style="margin-left:auto" data-hk="change">Change</button>`}</div>
+ ${st.hkwarn ? `<div class="hint" style="color:#ffd79a">${esc(st.hkwarn)}</div>` : ''}
+ <div class="hint">Works even when Seekr is in the tray or another app is in front.</div></div>
+ <div class="df"><button class="btn" data-go="main">Cancel</button><button class="btn pri" data-go="main">OK</button></div></div>`;
   } else if (st.screen === 'settings') {
     drawUpdates();
   } else if (st.screen === 'bookmarks') {
-    const list = st.settings.bookmarks, b = list[st.bmSel];
+    const list = saved(), b = list[st.bmSel];
     ov.className = 'show';
     ov.innerHTML = `<div class="dlg"><div class="dh">Bookmarks<span data-go="main">&#10005;</span></div><div class="db"><div class="bmw">
  <div class="bml">${list.length ? list.map((x, i) => `<div class="${i === st.bmSel ? 'sel' : ''}" data-bm="${i}">${esc(x.name)}<small>${esc(x.query)}</small></div>`).join('') : '<div style="cursor:default;color:#7f869a;padding:40px 14px;text-align:center">No bookmarks yet.<br>Use Add to save the current search.</div>'}</div>
  <div><div class="fld"><label>Name</label><div>${b ? esc(b.name) : '&nbsp;'}</div></div><div class="fld"><label>Search</label><div>${b ? esc(b.query) : '&nbsp;'}</div></div></div></div></div>
  <div class="df"><button class="btn" data-go="main">Close</button><button class="btn" data-act="add">Add current search</button><button class="btn" data-act="del">Delete</button><button class="btn pri" data-act="goto">Go To</button></div></div>`;
-  } else if (st.screen === 'main') {
+  } else {
     ov.className = '';
     ov.innerHTML = '';
   }
@@ -201,179 +352,147 @@ function drawOverlay() {
 
 async function openScreen(name) {
   st.ctx = null; drawContext();
+  st.mn = null; drawMenu();
+  st.del = null; st.props = null;
   st.screen = name;
+  st.hkrec = false; st.hkwarn = '';
   if (name === 'settings') st.upd = await call('update_status');
   if (name !== 'main') {
     st.settings = await call('get_settings');
     st.drives = await call('statuses');
   }
   drawOverlay();
-}
-
-// ---------- menu bar ----------
-const MENUS = {
-  File: [['New Search Window', 'new'], ['Close Window', 'close'], ['-'], ['Exit', 'exit']],
-  Edit: [['Copy Full Path', 'copypath'], ['Copy Name', 'copyname'], ['Select All', 'all']],
-  View: [['Status Bar', 'v:status'], ['Preview Pane', 'v:preview']],
-  Search: [['Match Case', 't:#tcase'], ['Match Path', 't:#tpath'], ['Regular Expression', 't:#tre']],
-  Bookmarks: [['Add to Bookmarks', 'addbm'], ['Organize Bookmarks…', 'bookmarks']],
-  Tools: [['Options…', 'options'], ['Check for Updates…', 'update']],
-  Help: [['Search Syntax', 'syntax'], ['About Seekr', 'about']],
-};
-const checked = (id) => id === 'v:status' ? st.showStatus : id === 'v:preview' ? st.showPreview : id.startsWith('t:') ? $(id.slice(2)).classList.contains('on') : false;
-
-function drawMenu() {
-  const d = $('#dd');
-  document.querySelectorAll('[data-mn]').forEach((b) => b.classList.toggle('open', b.dataset.mn === st.mn));
-  if (!st.mn) { d.hidden = true; return; }
-  const b = document.querySelector(`[data-mn="${st.mn}"]`).getBoundingClientRect();
-  d.hidden = false;
-  d.style.left = b.left + 'px';
-  d.style.top = b.bottom + 2 + 'px';
-  d.innerHTML = MENUS[st.mn].map(([t, id]) => t === '-' ? '<hr>' : `<div data-mi="${id}">${t}${checked(id) ? '<b>&#10003;</b>' : ''}</div>`).join('');
-}
-
-function flash(msg) {
-  st.error = msg; st.info = msg; drawStatus();
-  setTimeout(() => { if (st.error === msg) { st.error = ''; drawStatus(); } }, 3000);
-}
-
-function saveView() {
-  try { localStorage.setItem('seekr-view', JSON.stringify({ s: st.showStatus, p: st.showPreview })); } catch (e) { /* not saved */ }
-}
-
-async function copySelection(kind) {
-  if (st.all) {
-    const paths = await call('full_paths');
-    if (!paths.length) return flash('Nothing to copy.');
-    await navigator.clipboard.writeText((kind === 'copyname' ? paths.map((p) => p.split('\\').pop()) : paths).join('\r\n'));
-    return flash(`Copied ${paths.length.toLocaleString()} ${kind === 'copyname' ? 'names' : 'paths'}.`);
-  }
-  if (st.sel == null) return flash('Select a result first.');
-  await doAction(kind === 'copyname' ? 'Copy Name' : 'Copy Full Path');
-}
-
-async function addCurrentSearch() {
-  const q = $('#q').value;
-  st.settings = await call('get_settings');
-  st.settings.bookmarks.push({ name: q || 'Current search', query: q });
-  st.bmSel = st.settings.bookmarks.length - 1;
-  await call('set_bookmarks', { bookmarks: st.settings.bookmarks });
-  await openScreen('bookmarks');
-}
-
-async function menuAction(id) {
-  if (id.startsWith('t:')) { $(id.slice(2)).classList.toggle('on'); st.all = false; runSearch(); return; }
-  if (id === 'v:status') { st.showStatus = !st.showStatus; saveView(); drawStatus(); return; }
-  if (id === 'v:preview') { st.showPreview = !st.showPreview; st.pvKey = ''; saveView(); drawStatus(); drawRows(true); return; }
-  if (id === 'new') return call('new_window');
-  if (id === 'close') return win.close();
-  if (id === 'exit') return call('exit_app');
-  if (id === 'all') { if (!st.total) return flash('There are no results to select.'); st.all = true; st.ctx = null; drawContext(); drawRows(true); drawStatus(); return; }
-  if (id === 'copypath' || id === 'copyname') return copySelection(id);
-  if (id === 'addbm') return addCurrentSearch();
-  if (id === 'bookmarks' || id === 'options') return openScreen(id);
-  if (id === 'update') { await openScreen('settings'); await call('update_check'); setTimeout(refreshUpdates, 150); return; }
-  if (id === 'syntax') return showSyntax();
-  if (id === 'about') return showAbout();
-}
-
-function showSyntax() {
-  st.screen = 'modal';
-  const rows = [
-    ['report invoice', 'Both words must be in the name'], ['report|invoice', 'Either word'], ['!draft', 'Leave out names with this word'],
-    ['"annual report"', 'An exact phrase with spaces'], ['rep*t  ·  inv?ice', '* is any text, ? is one letter'], ['path:windows', 'Match the word in the whole path'],
-    ['ext:pdf;docx', 'Only these file types'], ['size:>10mb', 'Size: >, <, >=, <= or = with kb, mb or gb'], ['dm:>2026-12-01', 'Modified after a date (YYYY-MM-DD)'],
-    ['folder:  ·  file:', 'Only folders, or only files'],
-  ];
-  showModal('Search Syntax', `<table class="sx">${rows.map(([a, b]) => `<tr><td>${esc(a)}</td><td>${esc(b)}</td></tr>`).join('')}</table><div class="hint">Aa, Path and .* next to the search box switch on match case, match path and regular expressions.</div>`,
-    '<button class="btn pri" data-go="main">Close</button>');
-}
-
-async function showAbout() {
-  st.screen = 'modal';
-  let v = '';
-  try { v = ' ' + (await call('update_status')).current; } catch (e) { /* no version */ }
-  const on = st.drives.filter((d) => d.state !== 'off' && d.connected);
-  showModal('About Seekr', `<div class="abt"><div class="logo"></div><h3 style="margin:0 0 4px">Seekr${esc(v)}</h3><div class="hint" style="margin:0 0 12px">Fast file search for all your drives</div>${on.length} drives indexed · ${on.reduce((n, d) => n + d.files, 0).toLocaleString()} files</div>`,
-    '<button class="btn pri" data-go="main">Close</button>');
-}
-
-// ---------- preview pane ----------
-function drawPreview(sel) {
-  const p = $('#pv');
-  p.hidden = !st.showPreview;
-  if (!st.showPreview) return;
-  if (sel) st.last = sel;
-  const r = st.all ? null : st.sel != null ? st.last : null;
-  const key = st.all ? 'all' + st.total : r ? [r.name, r.path, r.size, r.mtime].join('|') : 'none';
-  if (key === st.pvKey) return;
-  st.pvKey = key;
-  if (st.all) { p.innerHTML = `<div class="none">${st.total.toLocaleString()} items selected</div>`; return; }
-  if (!r) { p.innerHTML = '<div class="none">Select a result to see its details.</div>'; return; }
-  const ext = extOf(r), long = r.name.includes('.') ? r.name.split('.').pop().toUpperCase() : '';
-  p.innerHTML = `<span class="ic big ${ext}">${ext === 'fol' ? '' : esc(ext)}</span><h3>${esc(r.name)}</h3><dl><dt>Location</dt><dd>${esc(r.path)}</dd><dt>Type</dt><dd>${r.is_dir ? 'Folder' : long ? esc(long) + ' file' : 'File'}</dd><dt>Size</dt><dd>${r.is_dir ? '—' : kb(r.size)}</dd><dt>Date modified</dt><dd>${esc(when(r.mtime))}</dd><dt>Drive</dt><dd>${esc(r.drive)} · ${esc(r.fs)}</dd></dl>`;
+  if (name === 'main') $('#list').focus({ preventScroll: true });
 }
 
 // ---------- right-click menu ----------
-const MENU = ['Open', 'Open Path', 'Open With…', '—', 'Copy Full Path', 'Copy Name', 'Copy Path', '—', 'Add to Bookmarks', 'Properties', '—', 'Delete'];
+const MENU = ['Open', 'Open containing folder', 'Open With…', '—', 'Copy Full Path', 'Copy Name', 'Copy Path', '—', 'Rename', 'Add to Bookmarks', 'Properties', '—', 'Delete'];
+const KEYS = { Open: 'Enter', Rename: 'F2', Properties: 'Alt+Enter', Delete: 'Del' };
 
 function drawContext() {
   const c = $('#ctx');
   if (!st.ctx) { c.hidden = true; return; }
+  const multi = selCount() > 1;
   c.hidden = false;
   c.style.left = st.ctx.x + 'px';
   c.style.top = st.ctx.y + 'px';
-  c.innerHTML = MENU.map((t) => t === '—' ? '<hr>' : `<div data-ctx="${t}" class="${t === 'Delete' ? 'dn' : ''}">${t}${t === 'Open' ? '<b>Enter</b>' : t === 'Delete' ? '<b>Del</b>' : t === 'Properties' ? '<b>Alt+Enter</b>' : ''}</div>`).join('');
+  c.innerHTML = MENU.map((t) => t === '—' ? '<hr>' : `<div data-ctx="${t}" class="${t === 'Delete' ? 'dn' : ''}${multi && (t === 'Rename' || t === 'Properties' || t === 'Open containing folder') ? ' dis' : ''}">${t}${KEYS[t] ? `<b>${KEYS[t]}</b>` : ''}</div>`).join('');
+}
+
+// Copy the full path, name or folder of every selected item (one per line).
+async function copyRows(kind) {
+  const n = selCount();
+  if (!n) return flash('Select a result first.');
+  const paths = st.all ? await call('full_paths') : await Promise.all(st.sels.slice().sort((a, b) => a - b).map((i) => call('full_path', { row: i })));
+  const list = paths.filter(Boolean);
+  if (!list.length) return flash('Those items are no longer in the list.');
+  const text = list.map((p) => (kind === 'name' ? p.split('\\').pop() : kind === 'folder' ? p.slice(0, p.lastIndexOf('\\')) : p));
+  await navigator.clipboard.writeText(text.join('\r\n'));
+  flash(`Copied ${list.length === 1 ? (kind === 'name' ? 'the name' : kind === 'folder' ? 'the path' : 'the full path') : list.length.toLocaleString() + ' items'}.`);
 }
 
 async function doAction(action) {
-  const i = st.sel;
-  if (i == null) return;
-  if (st.all) { flash('Click one result first.'); return; }
-  const r = rowsAt.rows[i - rowsAt.start];
-  if (!r) return;
+  if (st.foc == null && !st.sels.length) return flash('Select a result first.');
+  const multi = selCount() > 1;
+  const first = st.foc ?? st.sels[0];
   try {
-    const full = await call('full_path', { row: i });
-    if (action === 'Delete') {
-      st.screen = 'modal';
-      st.delRow = i;
-      showModal('Delete', `<p>Move <b>${esc(r.name)}</b> to the Recycle Bin?</p><div class="hint">${esc(full || '')}</div>`,
-        '<button class="btn" data-go="main">Cancel</button><button class="btn pri" data-act="confirmdel">Delete</button>');
+    if (action === 'Delete') { st.del = selRows(); drawOverlay(); return; }
+    if (action === 'Rename') { if (multi) return; st.ren = st.sels[0] ?? first; await drawRows(true); return; }
+    if (action === 'Properties') { if (multi) return; const r = rowAt(st.sels[0] ?? first); if (r) { st.props = r; drawOverlay(); } return; }
+    if (action === 'Copy Full Path') return copyRows('full');
+    if (action === 'Copy Name') return copyRows('name');
+    if (action === 'Copy Path') return copyRows('folder');
+    if (action === 'Add to Bookmarks') {
+      const r = rowAt(first);
+      if (!r) return;
+      st.settings = await call('get_settings');
+      saved().push({ name: r.name, query: r.name });
+      st.bmSel = saved().length - 1;
+      await saveBookmarks();
+      await openScreen('bookmarks');
       return;
     }
-    if (!full) { st.error = 'That item is no longer in the list.'; drawStatus(); return; }
-    if (action === 'Open') await call('shell', { row: i, verb: 'open' });
-    else if (action === 'Open Path') await call('shell', { row: i, verb: 'path' });
-    else if (action === 'Open With…') await call('shell', { row: i, verb: 'openas' });
-    else if (action === 'Properties') await call('shell', { row: i, verb: 'properties' });
-    else if (action === 'Copy Full Path') await navigator.clipboard.writeText(full);
-    else if (action === 'Copy Name') await navigator.clipboard.writeText(r.name);
-    else if (action === 'Copy Path') await navigator.clipboard.writeText(r.path);
-    else if (action === 'Add to Bookmarks') {
-      const q = $('#q').value;
-      st.settings.bookmarks.push({ name: q || r.name, query: q });
-      await call('set_bookmarks', { bookmarks: st.settings.bookmarks });
+    if (action === 'Open containing folder') { if (multi) return; await call('shell', { row: first, verb: 'path' }); return; }
+    if (action === 'Open With…') { await call('shell', { row: first, verb: 'openas' }); return; }
+    if (action === 'Open') {
+      const rows = selRows().slice(0, 20);
+      if (selCount() > 20) flash('Opening the first 20 of ' + selCount().toLocaleString() + ' items.');
+      for (const i of rows) await call('shell', { row: i, verb: 'open' });
     }
   } catch (e) { st.error = String(e); drawStatus(); }
+}
+
+async function finishRename(commit) {
+  const i = st.ren, inp = $('#rows .ren');
+  if (i == null) return;
+  st.ren = null;
+  const r = rowAt(i);
+  if (commit && inp && r) {
+    const next = inp.value.trim() + splitName(r)[1];
+    if (inp.value.trim() && next !== r.name) {
+      try { await call('rename_row', { row: i, name: next }); } catch (e) { st.error = String(e); }
+      selClear();
+      await runSearch();
+      $('#list').focus({ preventScroll: true });
+      return;
+    }
+  }
+  await drawRows(true);
+  $('#list').focus({ preventScroll: true });
+}
+
+async function confirmDelete() {
+  const rows = st.del;
+  st.del = null;
+  drawOverlay();
+  try { await call('delete_rows', { rows }); } catch (e) { st.error = String(e); }
+  selClear();
+  await runSearch();
 }
 
 // ---------- events ----------
 document.addEventListener('click', async (e) => {
   const t = e.target;
+  const cat = t.closest('[data-cat]');
+  if (cat) { st.flt.cat = cat.dataset.cat; selClear(); runSearch(); return; }
   const mn = t.closest('[data-mn]');
   if (mn) { st.mn = st.mn === mn.dataset.mn ? null : mn.dataset.mn; st.ctx = null; drawContext(); drawMenu(); return; }
+  const bd = t.closest('[data-bmdel]');
+  if (bd) { saved().splice(+bd.dataset.bmdel, 1); st.bmSel = 0; await saveBookmarks(); drawMenu(); return; }
+  const br = t.closest('[data-run]');
+  if (br) { $('#q').value = saved()[+br.dataset.run].query; st.mn = null; drawMenu(); await openScreen('main'); selClear(); runSearch(); return; }
   const mi = t.closest('[data-mi]');
-  if (mi) { st.mn = null; drawMenu(); menuAction(mi.dataset.mi).catch((err) => flash(String(err))); return; }
+  if (mi) {
+    if (mi.classList.contains('dis')) return;
+    const keep = await menuAction(mi.dataset.mi).catch((err) => flash(String(err)));
+    if (keep !== 'keep') { st.mn = null; drawMenu(); }
+    return;
+  }
   if (st.mn) { st.mn = null; drawMenu(); }
+  const dl = t.closest('[data-dl]');
+  if (dl) { if (dl.dataset.dl === 'ok') await confirmDelete(); else { st.del = null; drawOverlay(); } return; }
+  const pr = t.closest('[data-pr]');
+  if (pr) { st.props = null; drawOverlay(); return; }
+  const hk = t.closest('[data-hk]');
+  if (hk) {
+    const k = hk.dataset.hk;
+    st.hkwarn = '';
+    if (k === 'change') st.hkrec = true;
+    else if (k === 'cancel') st.hkrec = false;
+    else if (k === 'toggle') {
+      try { await call('set_hotkey', { enabled: !st.settings.hotkey_enabled, combo: st.settings.hotkey }); st.settings.hotkey_enabled = !st.settings.hotkey_enabled; } catch (err) { st.hkwarn = String(err); }
+    }
+    drawOverlay();
+    return;
+  }
   const go = t.closest('[data-go]');
   if (go) { await openScreen(go.dataset.go); return; }
   const sort = t.closest('[data-sort]');
-  if (sort) { st.sortDir = st.sortKey === sort.dataset.sort ? -st.sortDir : 1; st.sortKey = sort.dataset.sort; runSearch(); return; }
+  if (sort) { st.sortDir = st.sortKey === sort.dataset.sort ? -st.sortDir : 1; st.sortKey = sort.dataset.sort; selClear(); runSearch(); return; }
   const dismiss = t.closest('[data-dismiss]');
   if (dismiss) { st.dismissed[dismiss.dataset.dismiss] = 1; drawStatus(); return; }
   const item = t.closest('[data-ctx]');
-  if (item) { const a = item.dataset.ctx; st.ctx = null; drawContext(); doAction(a); return; }
+  if (item) { if (item.classList.contains('dis')) return; const a = item.dataset.ctx; st.ctx = null; drawContext(); doAction(a); return; }
   const upd = t.closest('[data-upd]');
   if (upd) {
     const k = upd.dataset.upd;
@@ -403,21 +522,23 @@ document.addEventListener('click', async (e) => {
   if (bm) { st.bmSel = +bm.dataset.bm; drawOverlay(); return; }
   const act = t.closest('[data-act]');
   if (act) {
-    const k = act.dataset.act, list = st.settings.bookmarks;
-    if (k === 'goto' && list[st.bmSel]) { $('#q').value = list[st.bmSel].query; await openScreen('main'); runSearch(); }
-    else if (k === 'add') { list.push({ name: $('#q').value || 'Current search', query: $('#q').value }); st.bmSel = list.length - 1; await call('set_bookmarks', { bookmarks: list }); drawOverlay(); }
-    else if (k === 'del' && list.length) { list.splice(st.bmSel, 1); st.bmSel = 0; await call('set_bookmarks', { bookmarks: list }); drawOverlay(); }
+    const k = act.dataset.act, list = saved();
+    if (k === 'goto' && list[st.bmSel]) { $('#q').value = list[st.bmSel].query; await openScreen('main'); selClear(); runSearch(); }
+    else if (k === 'add') { list.push({ name: $('#q').value || 'Current search', query: $('#q').value }); st.bmSel = list.length - 1; await saveBookmarks(); drawOverlay(); }
+    else if (k === 'del' && list.length) { list.splice(st.bmSel, 1); st.bmSel = 0; await saveBookmarks(); drawOverlay(); }
     else if (k === 'rebuild') { await call('rebuild_index'); setTimeout(poll, 300); }
-    else if (k === 'confirmdel') {
-      try { await call('delete_row', { row: st.delRow }); } catch (err) { st.error = String(err); }
-      st.sel = null;
-      await openScreen('main');
-      runSearch();
-    }
     return;
   }
   const row = t.closest('.row');
-  if (row) { st.sel = +row.dataset.i; st.all = false; st.ctx = null; drawRows(true); drawContext(); drawStatus(); return; }
+  if (row) {
+    if (t.closest('.ren')) return;
+    const i = +row.dataset.i;
+    if (e.shiftKey) selRange(i); else if (e.ctrlKey || e.metaKey) selToggle(i); else selOne(i);
+    st.ctx = null; st.kb = false;
+    drawRows(true); drawContext(); drawStatus();
+    $('#list').focus({ preventScroll: true });
+    return;
+  }
   if (st.ctx && !t.closest('#ctx')) { st.ctx = null; drawContext(); }
 });
 
@@ -425,49 +546,116 @@ $('#list').addEventListener('contextmenu', (e) => {
   const row = e.target.closest('.row');
   if (!row) return;
   e.preventDefault();
-  st.sel = +row.dataset.i;
-  st.all = false;
-  st.ctx = { x: Math.min(e.clientX, innerWidth - 240), y: Math.min(e.clientY, innerHeight - 340) };
+  const i = +row.dataset.i;
+  if (!isSel(i)) selOne(i); else st.foc = i;
+  st.kb = false;
+  st.ctx = { x: Math.min(e.clientX, innerWidth - 240), y: Math.min(e.clientY, innerHeight - 360) };
   drawRows(true);
   drawContext();
+  drawStatus();
 });
 $('#list').addEventListener('dblclick', (e) => {
   const row = e.target.closest('.row');
-  if (row) { st.sel = +row.dataset.i; doAction('Open'); }
+  if (row && !e.target.closest('.ren')) { selOne(+row.dataset.i); drawRows(true); doAction('Open'); }
 });
 $('#list').addEventListener('scroll', () => drawRows(false));
 addEventListener('resize', () => drawRows(true));
-$('#q').addEventListener('input', () => { st.all = false; st.ctx = null; drawContext(); runSearch(); });
+$('#q').addEventListener('input', () => { st.ctx = null; selClear(); drawContext(); runSearch(); });
 for (const id of ['#tcase', '#tpath', '#tre']) {
-  $(id).addEventListener('click', (e) => { e.currentTarget.classList.toggle('on'); st.all = false; runSearch(); });
+  $(id).addEventListener('click', (e) => { e.currentTarget.classList.toggle('on'); selClear(); runSearch(); });
 }
+$('#fb').addEventListener('change', (e) => {
+  const s = e.target.closest('[data-flt]');
+  if (!s) return;
+  st.flt[s.dataset.flt] = s.value;
+  selClear();
+  runSearch();
+});
+
+// keyboard in the results list
+$('#list').addEventListener('keydown', async (e) => {
+  if (e.target.classList.contains('ren')) {
+    e.stopPropagation();
+    if (e.key === 'Enter') { e.preventDefault(); finishRename(true); }
+    else if (e.key === 'Escape') { e.preventDefault(); finishRename(false); }
+    return;
+  }
+  if (!st.total) return;
+  let t = null;
+  const cur = st.foc ?? -1, last = st.total - 1, page = Math.max(1, Math.floor($('#list').clientHeight / ROW) - 1);
+  const mv = (n) => Math.max(0, Math.min(last, (cur < 0 ? (n > 0 ? -1 : 0) : cur) + n));
+  if (e.key === 'ArrowDown') t = mv(1);
+  else if (e.key === 'ArrowUp') t = mv(-1);
+  else if (e.key === 'PageDown') t = mv(page);
+  else if (e.key === 'PageUp') t = mv(-page);
+  else if (e.key === 'Home') t = 0;
+  else if (e.key === 'End') t = last;
+  if (t !== null) {
+    e.preventDefault();
+    if (e.shiftKey) selRange(t); else if (e.ctrlKey) st.foc = t; else selOne(t);
+    st.kb = true; st.ctx = null;
+    const box = $('#list');
+    if (t * ROW < box.scrollTop) box.scrollTop = t * ROW;
+    else if ((t + 1) * ROW > box.scrollTop + box.clientHeight) box.scrollTop = (t + 1) * ROW - box.clientHeight;
+    await drawRows(true);
+    drawContext(); drawStatus();
+    return;
+  }
+  if (e.key === ' ' && e.ctrlKey && st.foc != null) { e.preventDefault(); selToggle(st.foc); st.kb = true; drawRows(true); drawStatus(); }
+  else if ((e.key === 'a' || e.key === 'A') && e.ctrlKey) { e.preventDefault(); menuAction('all'); }
+  else if (e.key === 'F2' && selCount() === 1) { e.preventDefault(); doAction('Rename'); }
+  else if (e.key === 'Delete' && selCount()) { e.preventDefault(); doAction('Delete'); }
+  else if (e.key === 'Enter' && e.altKey && selCount() === 1) { e.preventDefault(); doAction('Properties'); }
+  else if (e.key === 'Enter' && selCount()) { e.preventDefault(); doAction('Open'); }
+});
+$('#list').addEventListener('focusout', (e) => {
+  if (!drawing && e.target.classList && e.target.classList.contains('ren') && st.ren != null) finishRename(false);
+});
 
 addEventListener('keydown', (e) => {
+  // recording a new global hotkey
+  if (st.hkrec) {
+    e.preventDefault(); e.stopPropagation();
+    if (e.key === 'Escape') { st.hkrec = false; st.hkwarn = ''; drawOverlay(); return; }
+    if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
+    if (!(e.ctrlKey || e.altKey || e.metaKey)) { st.hkwarn = 'Include Ctrl, Alt or Win so the shortcut does not clash with typing.'; drawOverlay(); return; }
+    const key = /^Key[A-Z]$/.test(e.code) ? e.code.slice(3) : /^Digit\d$/.test(e.code) ? e.code.slice(5) : e.code;
+    const combo = [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Win', key].filter(Boolean).join('+');
+    call('set_hotkey', { enabled: st.settings.hotkey_enabled, combo }).then(() => { st.settings.hotkey = combo; st.hkrec = false; st.hkwarn = ''; drawOverlay(); })
+      .catch((err) => { st.hkwarn = String(err); drawOverlay(); });
+    return;
+  }
   const typing = document.activeElement === $('#q');
   if (e.ctrlKey && e.key === 'f') { e.preventDefault(); $('#q').focus(); $('#q').select(); }
-  else if (e.key === 'Escape') { if (st.screen !== 'main') openScreen('main'); st.ctx = null; st.mn = null; drawContext(); drawMenu(); }
-  else if (st.screen === 'main' && !typing && st.sel != null) {
-    if (e.key === 'Enter' && e.altKey) doAction('Properties');
-    else if (e.key === 'Enter') doAction('Open');
-    else if (e.key === 'Delete') doAction('Delete');
-    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault();
-      st.all = false;
-      st.sel = Math.max(0, Math.min(st.total - 1, st.sel + (e.key === 'ArrowDown' ? 1 : -1)));
-      const box = $('#list');
-      if (st.sel * ROW < box.scrollTop) box.scrollTop = st.sel * ROW;
-      else if ((st.sel + 1) * ROW > box.scrollTop + box.clientHeight) box.scrollTop = (st.sel + 1) * ROW - box.clientHeight;
-      drawRows(true);
-      drawStatus();
-    }
-  } else if (e.key === 'ArrowDown' && typing && st.total) { st.sel = 0; $('#q').blur(); drawRows(true); drawStatus(); }
+  else if (e.key === 'Escape') {
+    if (st.screen !== 'main') openScreen('main');
+    else if (st.del || st.props) { st.del = null; st.props = null; drawOverlay(); }
+    st.ctx = null; st.mn = null; drawContext(); drawMenu();
+  } else if (typing && e.key === 'ArrowDown' && st.total) {
+    e.preventDefault(); selOne(0); st.kb = true; $('#q').blur(); $('#list').focus({ preventScroll: true }); drawRows(true); drawStatus();
+  }
+}, true);
+
+// drag the edge of the Name header to change its width
+$('#cols').addEventListener('pointerdown', (e) => {
+  const z = e.target.closest('.rz');
+  if (!z) return;
+  e.preventDefault(); e.stopPropagation();
+  const x0 = e.clientX, w0 = z.parentNode.getBoundingClientRect().width;
+  z.classList.add('drag');
+  const mv = (ev) => $('#app').style.setProperty('--namew', Math.max(110, Math.min(520, w0 + ev.clientX - x0)) + 'px');
+  const up = () => { z.classList.remove('drag'); removeEventListener('pointermove', mv); removeEventListener('pointerup', up); };
+  addEventListener('pointermove', mv);
+  addEventListener('pointerup', up);
 });
+$('#cols').addEventListener('click', (e) => { if (e.target.closest('.rz')) e.stopPropagation(); }, true);
 
 const win = T.window.getCurrentWindow();
 $('#wmin').onclick = () => win.minimize();
 $('#wmax').onclick = () => win.toggleMaximize();
 $('#wclose').onclick = () => win.close();
 T.event.listen('open-screen', (ev) => openScreen(ev.payload));
+T.event.listen('focus-search', () => { $('#q').focus(); $('#q').select(); });
 
 (async () => {
   try { const v = JSON.parse(localStorage.getItem('seekr-view') || '{}'); st.showStatus = v.s !== false; st.showPreview = !!v.p; } catch (e) { /* defaults */ }

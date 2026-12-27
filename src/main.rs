@@ -1,6 +1,6 @@
 #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 //! The Seekr window: the commands the UI calls, the tray icon and the window handling.
-use seekr_engine::manager::{Bookmark, DriveStatus, Row, Seekr, Settings, SortKey};
+use seekr_engine::manager::{Bookmark, DriveStatus, Filter, Row, Seekr, Settings, SortKey};
 use seekr_engine::query::Opts;
 use seekr_engine::update::{self, UpdateInfo, Updater};
 use std::sync::Arc;
@@ -14,7 +14,7 @@ type Engine<'a> = State<'a, Arc<Seekr>>;
 // instead of the thread that draws the window, so the window never freezes during a search.
 
 #[tauri::command(async)]
-fn search(window: tauri::Window, app: Engine, q: String, case: bool, path: bool, regex: bool, sort: String, desc: bool) -> Result<usize, String> {
+fn search(window: tauri::Window, app: Engine, q: String, case: bool, path: bool, regex: bool, sort: String, desc: bool, filter: Filter) -> Result<usize, String> {
     let key = match sort.as_str() {
         "path" => SortKey::Path,
         "type" => SortKey::Type,
@@ -23,7 +23,7 @@ fn search(window: tauri::Window, app: Engine, q: String, case: bool, path: bool,
         "date" => SortKey::Date,
         _ => SortKey::Name,
     };
-    app.search(window.label(), &q, Opts { case, path, regex }, key, desc)
+    app.search_filtered(window.label(), &q, Opts { case, path, regex }, key, desc, &filter)
 }
 
 #[tauri::command(async)]
@@ -85,9 +85,57 @@ fn exit_app(app: tauri::AppHandle, engine: Engine) {
 }
 
 #[tauri::command(async)]
-fn delete_row(window: tauri::Window, app: Engine, row: usize) -> Result<(), String> {
-    let path = app.full_path(window.label(), row).ok_or("That item is no longer in the list")?;
-    trash::delete(path).map_err(|e| e.to_string())
+fn delete_rows(window: tauri::Window, app: Engine, rows: Vec<usize>) -> Result<usize, String> {
+    let paths = app.paths_of(window.label(), &rows);
+    if paths.is_empty() { return Err("Those items are no longer in the list".into()); }
+    let result = trash::delete_all(&paths).map_err(|e| format!("Couldn't move to the Recycle Bin: {e}"));
+    let gone: Vec<std::path::PathBuf> = paths.iter().map(std::path::PathBuf::from).collect();
+    app.refresh_after_change(&gone);
+    result.map(|_| paths.len())
+}
+
+#[tauri::command(async)]
+fn rename_row(window: tauri::Window, app: Engine, row: usize, name: String) -> Result<(), String> {
+    let name = name.trim().to_string();
+    if name.is_empty() || name.ends_with('.') || name.chars().any(|c| "\\/:*?\"<>|".contains(c) || c.is_control()) {
+        return Err("A name can't be empty or contain \\ / : * ? \" < > |".into());
+    }
+    let from = std::path::PathBuf::from(app.full_path(window.label(), row).ok_or("That item is no longer in the list")?);
+    let to = from.with_file_name(&name);
+    if to.exists() && !from.file_name().map_or(false, |f| f.to_string_lossy().eq_ignore_ascii_case(&name)) {
+        return Err(format!("There is already an item called {name} in that folder."));
+    }
+    std::fs::rename(&from, &to).map_err(|e| format!("Couldn't rename: {e}"))?;
+    app.refresh_after_change(&[from]);
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn set_hotkey(app: tauri::AppHandle, engine: Engine, enabled: bool, combo: String) -> Result<(), String> {
+    apply_hotkey(&app, enabled, &combo)?;
+    {
+        let mut s = engine.settings.write().unwrap();
+        s.hotkey_enabled = enabled;
+        s.hotkey = combo;
+    }
+    engine.save_settings();
+    Ok(())
+}
+
+/// Registers (or removes) the key combination that shows Seekr from anywhere.
+fn apply_hotkey(app: &tauri::AppHandle, enabled: bool, combo: &str) -> Result<(), String> {
+    use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+    let gs = app.global_shortcut();
+    let _ = gs.unregister_all();
+    if !enabled { return Ok(()); }
+    let shortcut: Shortcut = combo.replace("Win", "Super").parse().map_err(|e| format!("That is not a shortcut Seekr can use ({e})."))?;
+    gs.on_shortcut(shortcut, |app, _, ev| {
+        if ev.state() == ShortcutState::Pressed {
+            show_main(app);
+            let _ = app.emit_to("main", "focus-search", ());
+        }
+    })
+    .map_err(|_| "Windows would not give Seekr that shortcut. Another program may already use it. Try a different one.".to_string())
 }
 
 // This one deliberately runs on the window thread: Windows shell actions such as Properties and
@@ -155,8 +203,9 @@ fn main() {
     tauri::Builder::default()
         // Only one Seekr at a time: starting it again just brings the window back.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
-            search, rows, statuses, set_drive_enabled, get_settings, set_auto_include, set_bookmarks, rebuild_index, full_path, full_paths, update_status, update_check, update_cancel, update_install, new_window, exit_app, delete_row, shell
+            search, rows, statuses, set_drive_enabled, get_settings, set_auto_include, set_bookmarks, rebuild_index, full_path, full_paths, update_status, update_check, update_cancel, update_install, new_window, exit_app, delete_rows, rename_row, set_hotkey, shell
         ])
         .setup(|app| {
             let engine = Seekr::new(app.path().app_data_dir()?);
@@ -169,6 +218,10 @@ fn main() {
                 let _ = seekr_engine::server::start(engine.clone(), port);
             }
             app.manage(engine.clone());
+            {
+                let (on, combo) = { let s = engine.settings.read().unwrap(); (s.hotkey_enabled, s.hotkey.clone()) };
+                let _ = apply_hotkey(app.handle(), on, &combo);
+            }
             let api = std::env::var("SEEKR_UPDATE_API").unwrap_or_else(|_| update::default_api());
             app.manage(Updater::new(app.path().app_data_dir()?.join("update"), api));
 
