@@ -1,6 +1,6 @@
 # Seekr plan
 
-Full background and Morris's decisions: [docs/PLAN-AND-DECISIONS.md](docs/PLAN-AND-DECISIONS.md). How to run and test: [CLAUDE.md](CLAUDE.md).
+Full background and Morris's decisions: [docs/PLAN-AND-DECISIONS.md](docs/PLAN-AND-DECISIONS.md).
 
 ## What it is
 A fast Windows file search app for every drive (NTFS and exFAT). Installed app, updates itself from GitHub releases.
