@@ -4,13 +4,20 @@ on:
   push:
     branches: [main]
     tags: ['v*.*.*']
+    paths-ignore: ['docs/**', '**/*.md']
   pull_request:
+    paths-ignore: ['docs/**', '**/*.md']
   workflow_dispatch:
     inputs:
       release_version:
         description: 'Make a DRAFT release of this version from the latest commit on main (for example 1.1.0). Leave empty for a plain test build.'
         required: false
         default: ''
+
+# A newer run on the same pull request cancels the older one. Runs on main and tags are never cancelled.
+concurrency:
+  group: build-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 permissions:
   contents: write # only used by tag builds, to create a DRAFT release
@@ -48,6 +55,9 @@ jobs:
           "SEEKR_VERSION=$v" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           "TAG_NAME=v$v" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           "IS_RELEASE=$($release.ToString().ToLower())" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          # Tests run on every change. The installer and its checks are built only for releases and for a hand-started test build.
+          $full = $release -or ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch')
+          "FULL_BUILD=$($full.ToString().ToLower())" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           "version $v, release build: $release"
 
       - name: Release guard (tag builds only)
@@ -78,6 +88,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "tests failed" }
 
       - name: Build the app and its Windows installer
+        if: env.FULL_BUILD == 'true'
         shell: pwsh
         run: |
           npm install -g @tauri-apps/cli@2
@@ -89,6 +100,7 @@ jobs:
           Get-ChildItem target\release\bundle\nsis | ForEach-Object { "{0}  {1:N0} bytes" -f $_.Name, $_.Length }
 
       - name: Check that seekr.exe has no helper DLL
+        if: env.FULL_BUILD == 'true'
         shell: pwsh
         run: |
           $bytes = [System.IO.File]::ReadAllBytes("target\release\seekr.exe")
@@ -98,6 +110,7 @@ jobs:
           Get-ChildItem target\release\*.dll -ErrorAction SilentlyContinue | ForEach-Object { "dll next to exe: " + $_.Name }
 
       - name: Speed test on the runner's C drive
+        if: env.FULL_BUILD == 'true'
         continue-on-error: true
         shell: pwsh
         run: |
@@ -105,6 +118,7 @@ jobs:
           .\target\release\seekr-cli.exe bench C:\Windows report "*.dll" "ext:exe size:>1mb" "path:windows system32" 2>&1 | Tee-Object -FilePath bench.log
 
       - name: Start the app and take a screenshot
+        if: env.FULL_BUILD == 'true'
         shell: pwsh
         run: |
           $p = Start-Process -FilePath "target\release\seekr.exe" -PassThru
@@ -126,6 +140,7 @@ jobs:
           Stop-Process -Id $p.Id -Force
 
       - name: Install, start, find in Start menu and Settings > Apps, uninstall (real installer)
+        if: env.FULL_BUILD == 'true'
         shell: pwsh
         run: |
           $setup = Get-ChildItem target\release\bundle\nsis\*-setup.exe | Select-Object -First 1
@@ -155,6 +170,7 @@ jobs:
           "uninstalled cleanly"
 
       - name: Check for Updates can reach GitHub (must pass for tag builds)
+        if: env.FULL_BUILD == 'true'
         shell: pwsh
         run: |
           $o = .\target\release\seekr-cli.exe update-check 2>&1 | Out-String
@@ -163,6 +179,7 @@ jobs:
           if ($o -match 'state: "fail"' -and $o -notmatch 'No update has been published yet') { throw "Check for Updates could not reach GitHub" }
 
       - name: Update download test against the real public releases repository
+        if: env.FULL_BUILD == 'true'
         continue-on-error: true
         shell: pwsh
         run: |
@@ -170,6 +187,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "update download failed" }
 
       - name: Package the installer
+        if: env.FULL_BUILD == 'true'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force out | Out-Null
@@ -180,6 +198,7 @@ jobs:
           "version $env:SEEKR_VERSION, Seekr-Setup.exe sha256 $h"
 
       - uses: actions/upload-artifact@v4
+        if: env.FULL_BUILD == 'true'
         with:
           name: seekr-installer
           path: |
