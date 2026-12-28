@@ -1,12 +1,13 @@
 //! Updating Seekr from inside the app.
 //!
-//! Seekr asks the public releases repository for its latest release and downloads its installer
-//! (`Seekr-Setup.exe`). The installer must carry a signature (`Seekr-Setup.exe.sig`) made with the project's
-//! private key; the app checks it against the public key built into it and refuses anything else. Before
-//! installing, the settings are copied to a backup folder. The installer then runs silently over the installed
+//! Seekr asks its own GitHub releases (over HTTPS, nowhere else) for the latest release and downloads its
+//! installer (`Seekr-Setup.exe`). The installer is checked against the SHA-256 checksum published next to it
+//! (`Seekr-Setup.exe.sha256`); on any mismatch nothing is installed. Before installing, the settings are
+//! copied to a backup folder. The installer then runs silently over the installed
 //! app and Seekr starts again. If anything fails before the installer starts, the current version is untouched.
 //! The index and settings live in the app data folder, which the installer never touches.
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,7 +35,7 @@ pub struct UpdateInfo {
 }
 
 #[derive(Clone, Debug)]
-struct Found { version: String, setup_url: String, sig_url: String, size: u64 }
+struct Found { version: String, setup_url: String, sha_url: String, size: u64 }
 
 pub struct Updater {
     info: Mutex<UpdateInfo>,
@@ -44,8 +45,6 @@ pub struct Updater {
     dir: PathBuf,
     /// Only the real releases repository is trusted for downloads; tests point this at a local server.
     strict: bool,
-    /// Public key (hex) that downloads must be signed with. Tests use their own key.
-    key: String,
 }
 
 fn parse_ver(s: &str) -> Option<Vec<u64>> {
@@ -84,11 +83,15 @@ fn explain(e: ureq::Error) -> String {
 }
 
 impl Updater {
-    pub fn new(dir: PathBuf, api: String) -> Arc<Updater> { Self::with_key(dir, api, crate::sign::PUBLIC_KEY_HEX.to_string()) }
-
-    /// Like `new`, with another public key to check signatures against (for tests).
-    pub fn with_key(dir: PathBuf, api: String, key: String) -> Arc<Updater> {
+    pub fn new(dir: PathBuf, api: String) -> Arc<Updater> {
         let strict = api == default_api();
+        Self::build(dir, api, strict)
+    }
+
+    /// Always applies the rule that downloads must come from this project's own GitHub releases (used by tests).
+    pub fn new_strict(dir: PathBuf, api: String) -> Arc<Updater> { Self::build(dir, api, true) }
+
+    fn build(dir: PathBuf, api: String, strict: bool) -> Arc<Updater> {
         Arc::new(Updater {
             info: Mutex::new(UpdateInfo { state: "idle".into(), current: VERSION.into(), ..Default::default() }),
             found: Mutex::new(None),
@@ -96,7 +99,6 @@ impl Updater {
             api,
             dir,
             strict,
-            key,
         })
     }
 
@@ -119,12 +121,12 @@ impl Updater {
             v["assets"].as_array()?.iter().find(|a| a["name"] == name).and_then(|a| Some((a["browser_download_url"].as_str()?.to_string(), a["size"].as_u64().unwrap_or(0))))
         };
         let (setup_url, size) = asset("Seekr-Setup.exe").ok_or("The latest release has no installer (Seekr-Setup.exe).")?;
-        let (sig_url, _) = asset("Seekr-Setup.exe.sig").ok_or("The latest release has no signature file, so Seekr will not install it.")?;
+        let (sha_url, _) = asset("Seekr-Setup.exe.sha256").ok_or("The latest release has no checksum file, so Seekr will not install it.")?;
         if self.strict {
             let ok = format!("https://github.com/{REPO}/releases/download/");
-            if !setup_url.starts_with(&ok) || !sig_url.starts_with(&ok) { return Err("The release points to a download that Seekr doesn't trust.".into()); }
+            if !setup_url.starts_with(&ok) || !sha_url.starts_with(&ok) { return Err("The release points to a download that Seekr doesn't trust.".into()); }
         }
-        Ok(Found { version: tag.trim_start_matches(['v', 'V']).to_string(), setup_url, sig_url, size })
+        Ok(Found { version: tag.trim_start_matches(['v', 'V']).to_string(), setup_url, sha_url, size })
     }
 
     /// Looks for a newer version and waits for the answer.
@@ -173,16 +175,22 @@ impl Updater {
         self.set(|i| { i.state = "dl".into(); i.error.clear(); i.done = 0; i.size = f.size; });
 
         let result = (|| -> Result<(), String> {
-            let sig = agent().get(&f.sig_url).call().map_err(explain)?.into_string().map_err(|e| format!("Couldn't read the signature file ({e})."))?;
+            let wanted = {
+                let t = agent().get(&f.sha_url).call().map_err(explain)?.into_string().map_err(|e| format!("Couldn't read the checksum file ({e})."))?;
+                let w = t.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+                if w.len() != 64 || !w.bytes().all(|b| b.is_ascii_hexdigit()) { return Err("The checksum file in the release is not valid.".into()); }
+                w
+            };
             let resp = agent().get(&f.setup_url).call().map_err(explain)?;
             let mut rd = resp.into_reader();
             let mut out = std::fs::File::create(&part).map_err(|e| format!("Can't write the update file ({e})."))?;
-            let (mut all, mut buf, mut total) = (Vec::new(), vec![0u8; 64 * 1024], 0u64);
+            let (mut hash, mut buf, mut total, mut head) = (Sha256::new(), vec![0u8; 64 * 1024], 0u64, [0u8; 2]);
             loop {
                 if self.cancel.load(Ordering::Relaxed) { return Err("cancelled".into()); }
                 let n = rd.read(&mut buf).map_err(|e| format!("The download was interrupted ({e})."))?;
                 if n == 0 { break; }
-                all.extend_from_slice(&buf[..n]);
+                if total == 0 { head = [buf[0], *buf.get(1).unwrap_or(&0)]; }
+                hash.update(&buf[..n]);
                 out.write_all(&buf[..n]).map_err(|e| format!("Can't write the update file ({e})."))?;
                 total += n as u64;
                 self.set(|i| i.done = total);
@@ -190,8 +198,9 @@ impl Updater {
             out.flush().map_err(|e| format!("Can't write the update file ({e})."))?;
             drop(out);
             if f.size > 0 && total != f.size { return Err(format!("The download is incomplete ({total} of {} bytes).", f.size)); }
-            if !all.starts_with(b"MZ") { return Err("The downloaded file is not a Windows program.".into()); }
-            crate::sign::verify_with(&self.key, &all, &sig).map_err(|_| "The download is not signed by Seekr, or it was changed. Nothing was installed.".to_string())?;
+            if &head != b"MZ" { return Err("The downloaded file is not a Windows program.".into()); }
+            let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+            if got != wanted { return Err("The download is damaged: its checksum does not match. Nothing was installed.".into()); }
             std::fs::rename(&part, &fin).map_err(|e| format!("Can't finish the update file ({e})."))
         })();
 

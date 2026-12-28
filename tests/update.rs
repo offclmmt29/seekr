@@ -1,30 +1,30 @@
 //! The updater, tested against a small local server that plays the part of the releases repository.
-use seekr_engine::sign;
 use seekr_engine::update::{backup_settings, is_newer, Updater};
+use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 
-fn serve(exe: Vec<u8>, sig: Option<String>, tag: &'static str) -> String {
+fn serve(exe: Vec<u8>, sha: Option<String>, tag: &'static str) -> String {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", l.local_addr().unwrap());
     let b2 = base.clone();
     std::thread::spawn(move || {
         for s in l.incoming() {
             let Ok(mut s) = s else { continue };
-            let (exe, sig, base) = (exe.clone(), sig.clone(), b2.clone());
+            let (exe, sha, base) = (exe.clone(), sha.clone(), b2.clone());
             std::thread::spawn(move || {
                 let mut buf = [0u8; 2048];
                 let n = s.read(&mut buf).unwrap_or(0);
                 let line = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or("").to_string();
                 let (ctype, body): (&str, Vec<u8>) = if line.contains("/latest") {
-                    let sig_asset = if sig.is_some() { format!(r#",{{"name":"Seekr-Setup.exe.sig","size":128,"browser_download_url":"{base}/Seekr-Setup.exe.sig"}}"#) } else { String::new() };
+                    let sha_asset = if sha.is_some() { format!(r#",{{"name":"Seekr-Setup.exe.sha256","size":64,"browser_download_url":"{base}/Seekr-Setup.exe.sha256"}}"#) } else { String::new() };
                     let j = format!(
-                        r#"{{"tag_name":"{tag}","assets":[{{"name":"Seekr-Setup.exe","size":{},"browser_download_url":"{base}/Seekr-Setup.exe"}}{sig_asset}]}}"#,
+                        r#"{{"tag_name":"{tag}","assets":[{{"name":"Seekr-Setup.exe","size":{},"browser_download_url":"{base}/Seekr-Setup.exe"}}{sha_asset}]}}"#,
                         exe.len()
                     );
                     ("application/json", j.into_bytes())
-                } else if line.contains("Seekr-Setup.exe.sig") {
-                    ("text/plain", format!("{}\n", sig.clone().unwrap_or_default()).into_bytes())
+                } else if line.contains("Seekr-Setup.exe.sha256") {
+                    ("text/plain", format!("{}  Seekr-Setup.exe\n", sha.clone().unwrap_or_default()).into_bytes())
                 } else if line.contains("Seekr-Setup.exe") {
                     ("application/octet-stream", exe)
                 } else {
@@ -39,18 +39,13 @@ fn serve(exe: Vec<u8>, sig: Option<String>, tag: &'static str) -> String {
     format!("{base}/latest")
 }
 
-// A throwaway key, only for these tests. It is NOT the release key.
-const TEST_KEY: &str = "0101010101010101010101010101010101010101010101010101010101010101";
-const OTHER_KEY: &str = "0202020202020202020202020202020202020202020202020202020202020202";
-
 fn fake_setup() -> Vec<u8> {
     let mut v = b"MZ".to_vec();
     v.extend((0..300_000u32).map(|i| (i % 251) as u8));
     v
 }
-fn updater(dir: &std::path::Path, api: String) -> std::sync::Arc<Updater> {
-    Updater::with_key(dir.join("update"), api, sign::public_key_of(TEST_KEY).unwrap())
-}
+fn sha(b: &[u8]) -> String { Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect() }
+fn updater(dir: &std::path::Path, api: String) -> std::sync::Arc<Updater> { Updater::new(dir.join("update"), api) }
 
 #[test]
 fn versions_compare_by_number() {
@@ -62,9 +57,9 @@ fn versions_compare_by_number() {
 }
 
 #[test]
-fn finds_downloads_and_verifies_a_signed_installer() {
+fn finds_downloads_and_verifies_a_good_installer() {
     let exe = fake_setup();
-    let api = serve(exe.clone(), Some(sign::sign(TEST_KEY, &exe).unwrap()), "v999.0.0");
+    let api = serve(exe.clone(), Some(sha(&exe)), "v999.0.0");
     let dir = tempfile::tempdir().unwrap();
     let u = updater(dir.path(), api);
     assert_eq!(u.info().state, "idle");
@@ -72,66 +67,76 @@ fn finds_downloads_and_verifies_a_signed_installer() {
     let i = u.info();
     assert_eq!((i.state.as_str(), i.latest.as_str(), i.size), ("avail", "999.0.0", exe.len() as u64), "{i:?}");
     let file = u.download_now().unwrap();
-    assert_eq!(std::fs::read(&file).unwrap(), exe);
+    assert_eq!(std::fs::read(&file).unwrap(), exe, "the checked installer is ready to run");
     assert_eq!(u.info().done, exe.len() as u64);
 }
 
 #[test]
 fn says_up_to_date_when_nothing_is_newer() {
     let exe = fake_setup();
-    let api = serve(exe.clone(), Some(sign::sign(TEST_KEY, &exe).unwrap()), "v0.0.1");
+    let api = serve(exe.clone(), Some(sha(&exe)), "v0.0.1");
     let u = updater(tempfile::tempdir().unwrap().path(), api);
     u.check_now();
     assert_eq!(u.info().state, "ok");
 }
 
 #[test]
-fn refuses_an_installer_signed_with_another_key() {
+fn refuses_a_damaged_download() {
     let exe = fake_setup();
-    let api = serve(exe.clone(), Some(sign::sign(OTHER_KEY, &exe).unwrap()), "v999.0.0");
+    let api = serve(exe.clone(), Some(sha(b"something else")), "v999.0.0");
     let dir = tempfile::tempdir().unwrap();
     let u = updater(dir.path(), api);
     u.check_now();
     let e = u.download_now().unwrap_err();
-    assert!(e.contains("not signed by Seekr"), "{e}");
+    assert!(e.contains("checksum does not match") && e.contains("Nothing was installed"), "{e}");
     assert_eq!(u.info().state, "fail");
     assert!(!dir.path().join("update").join("Seekr-Setup.exe").exists(), "nothing may be left to install");
 }
 
 #[test]
-fn refuses_an_installer_that_was_changed_after_signing() {
+fn refuses_one_changed_byte() {
     let exe = fake_setup();
-    let sig = sign::sign(TEST_KEY, &exe).unwrap();
+    let good = sha(&exe);
     let mut changed = exe.clone();
     changed[1000] ^= 1;
-    let api = serve(changed, Some(sig), "v999.0.0");
+    let api = serve(changed, Some(good), "v999.0.0");
     let dir = tempfile::tempdir().unwrap();
     let u = updater(dir.path(), api);
     u.check_now();
-    assert!(u.download_now().unwrap_err().contains("not signed by Seekr"));
+    assert!(u.download_now().unwrap_err().contains("checksum does not match"));
     assert!(!dir.path().join("update").join("Seekr-Setup.exe").exists());
 }
 
 #[test]
-fn refuses_a_release_without_a_signature_file() {
-    let exe = fake_setup();
-    let api = serve(exe, None, "v999.0.0");
+fn refuses_a_file_that_is_not_a_windows_program() {
+    let junk = vec![b'x'; 5000];
+    let api = serve(junk.clone(), Some(sha(&junk)), "v999.0.0");
+    let u = updater(tempfile::tempdir().unwrap().path(), api);
+    u.check_now();
+    assert!(u.download_now().unwrap_err().contains("not a Windows program"));
+}
+
+#[test]
+fn refuses_a_release_without_a_checksum_file() {
+    let api = serve(fake_setup(), None, "v999.0.0");
     let u = updater(tempfile::tempdir().unwrap().path(), api);
     u.check_now();
     let i = u.info();
     assert_eq!(i.state, "fail");
-    assert!(i.error.contains("no signature"), "{}", i.error);
+    assert!(i.error.contains("no checksum"), "{}", i.error);
 }
 
 #[test]
-fn the_real_updater_only_trusts_the_built_in_key() {
-    // Updater::new uses the key built into the app, so a test-key signature must be refused.
+fn refuses_downloads_from_anywhere_but_the_projects_github_releases() {
+    // A release that points at a plain http address on another host must not be trusted.
     let exe = fake_setup();
-    let api = serve(exe.clone(), Some(sign::sign(TEST_KEY, &exe).unwrap()), "v999.0.0");
-    let dir = tempfile::tempdir().unwrap();
-    let u = Updater::new(dir.path().join("update"), api);
+    let api = serve(exe.clone(), Some(sha(&exe)), "v999.0.0");
+    let u = Updater::new_strict(tempfile::tempdir().unwrap().path().join("u"), api);
     u.check_now();
-    assert!(u.download_now().unwrap_err().contains("not signed by Seekr"));
+    let i = u.info();
+    assert_eq!(i.state, "fail");
+    assert!(i.error.contains("doesn't trust"), "{}", i.error);
+    assert!(seekr_engine::update::default_api().starts_with("https://api.github.com/repos/offclmmt29/seekr/"), "the real update source is this project's GitHub, over HTTPS");
 }
 
 #[test]
