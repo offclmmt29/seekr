@@ -5,7 +5,6 @@ A Windows file search app: very fast search over every connected drive (NTFS and
 - Seekr is an installed app: a Windows installer (`Seekr-Setup.exe`) puts it in the Start menu and in Settings > Apps, and it needs nothing else installed (the WebView2 runtime is bundled in the installer). There is no portable exe or zip, by design.
 - `src/` holds the engine (index, search, scanning, saved indexes, live updates, drives, updater), the window and a command-line tool (`seekr-cli`). `frontend/` is the window's look.
 - The HTTP search page is off by default. To switch it on set `"http_enabled": true` in `settings.json` (in `%APPDATA%\app.seekr.desktop`).
-- The approved look is in [`docs/seekr-mockup.html`](docs/seekr-mockup.html) (open it in a browser, it is clickable). The plan and decisions are in [`docs/PLAN-AND-DECISIONS.md`](docs/PLAN-AND-DECISIONS.md).
 
 ## Build and release
 
