@@ -136,7 +136,7 @@ fn refuses_downloads_from_anywhere_but_the_projects_github_releases() {
     let i = u.info();
     assert_eq!(i.state, "fail");
     assert!(i.error.contains("doesn't trust"), "{}", i.error);
-    assert!(seekr_engine::update::default_api().starts_with("https://api.github.com/repos/offclmmt29/seekr/"), "the real update source is this project's GitHub, over HTTPS");
+    assert!(seekr_engine::update::default_api().starts_with("https://api.github.com/repos/offclmmt29/seekr-releases/"), "the real update source is this project's public releases repository, over HTTPS");
 }
 
 #[test]
