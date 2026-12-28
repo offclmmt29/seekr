@@ -3,27 +3,66 @@ name: Build Seekr for Windows
 on:
   push:
     branches: [main]
+    tags: ['v*.*.*']
   pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write # only used by tag builds, to create a DRAFT release
+  actions: read
 
 jobs:
   build:
     runs-on: windows-latest
     env:
-      SEEKR_VERSION: 1.0.${{ github.run_number }}
+      IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Work out the version
+        shell: pwsh
+        run: |
+          if ($env:IS_TAG -eq 'true') { $v = $env:GITHUB_REF_NAME.Substring(1) } else { $v = "1.0.$env:GITHUB_RUN_NUMBER" }
+          "SEEKR_VERSION=$v" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "version: $v"
+
+      - name: Release guard (tag builds only)
+        if: env.IS_TAG == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SEEKR_SIGNING_KEY: ${{ secrets.SEEKR_SIGNING_KEY }}
+        run: |
+          if (-not $env:SEEKR_SIGNING_KEY) { throw "The secret SEEKR_SIGNING_KEY is not set, so the exe cannot be signed." }
+          git fetch origin main
+          git merge-base --is-ancestor $env:GITHUB_SHA origin/main
+          if ($LASTEXITCODE -ne 0) { throw "This tag is not on main. Tag a commit that is on main." }
+          $ok = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs?head_sha=$env:GITHUB_SHA&per_page=50" --jq '[.workflow_runs[] | select(.conclusion=="success" and .head_branch=="main")] | length'
+          if ([int]$ok -lt 1) { throw "No passing test run on main for this commit. Tag the latest commit on main whose tests passed." }
+          $dup = gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" --jq "[.[] | select(.tag_name==`"$env:GITHUB_REF_NAME`")] | length"
+          if ([int]$dup -gt 0) { throw "A release for $env:GITHUB_REF_NAME already exists. Published releases are never replaced; use a new, higher version." }
+          "guard ok: $env:GITHUB_SHA is on main and its tests passed"
 
       - uses: Swatinem/rust-cache@v2
 
       - name: Tests (run on real Windows and NTFS)
-        run: cargo test --release --lib --tests
+        shell: pwsh
+        run: |
+          cargo test --release --lib --tests 2>&1 | Tee-Object -FilePath tests.log
+          if ($LASTEXITCODE -ne 0) { throw "tests failed" }
 
-      - name: Build seekr.exe
-        run: cargo build --release --features custom-protocol --bin seekr --bin seekr-cli
+      - name: Build the app and its Windows installer
+        shell: pwsh
+        run: |
+          npm install -g @tauri-apps/cli@2
+          Set-Content -Path tauri-version.json -Value ('{"version":"' + $env:SEEKR_VERSION + '"}')
+          tauri build --bundles nsis --config tauri-version.json
+          if ($LASTEXITCODE -ne 0) { throw "tauri build failed" }
+          cargo build --release --bin seekr-cli
+          if ($LASTEXITCODE -ne 0) { throw "seekr-cli build failed" }
+          Get-ChildItem target\release\bundle\nsis | ForEach-Object { "{0}  {1:N0} bytes" -f $_.Name, $_.Length }
 
       - name: Check that seekr.exe has no helper DLL
         shell: pwsh
@@ -39,7 +78,7 @@ jobs:
         shell: pwsh
         run: |
           .\target\release\seekr-cli.exe drives
-          .\target\release\seekr-cli.exe bench C:\Windows report "*.dll" "ext:exe size:>1mb" "path:windows system32"
+          .\target\release\seekr-cli.exe bench C:\Windows report "*.dll" "ext:exe size:>1mb" "path:windows system32" 2>&1 | Tee-Object -FilePath bench.log
 
       - name: Start the app and take a screenshot
         shell: pwsh
@@ -62,32 +101,113 @@ jobs:
           Get-ChildItem "$env:APPDATA\app.seekr.desktop" -ErrorAction SilentlyContinue | ForEach-Object { "saved: " + $_.Name + "  " + $_.Length }
           Stop-Process -Id $p.Id -Force
 
-      - name: Update test against the real public releases repository
+      - name: Install, start, find in Start menu and Settings > Apps, uninstall (real installer)
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem target\release\bundle\nsis\*-setup.exe | Select-Object -First 1
+          if (-not $setup) { throw "no installer was built" }
+          $p = Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "installer exit code $($p.ExitCode)" }
+          $reg = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object { $_.DisplayName -like 'Seekr*' } | Select-Object -First 1
+          if (-not $reg) { throw "no entry in Settings > Apps" }
+          "Settings > Apps entry: $($reg.DisplayName) $($reg.DisplayVersion)"
+          $lnk = Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter '*Seekr*.lnk' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $lnk) { throw "no Start menu entry" }
+          "Start menu entry: $($lnk.FullName)"
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\Seekr" -Recurse -Filter 'seekr.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { throw "seekr.exe was not installed" }
+          $app = Start-Process -FilePath $exe.FullName -PassThru
+          Start-Sleep -Seconds 15
+          if ($app.HasExited) { throw "the installed app closed by itself, exit code $($app.ExitCode)" }
+          "installed app is running: $($exe.FullName)"
+          Stop-Process -Id $app.Id -Force
+          Start-Sleep -Seconds 2
+          $un = ($reg.UninstallString -replace '"','')
+          $u = Start-Process -FilePath $un -ArgumentList '/S' -Wait -PassThru
+          Start-Sleep -Seconds 5
+          $left = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object { $_.DisplayName -like 'Seekr*' }
+          if ($left) { throw "the uninstaller left its Settings > Apps entry" }
+          if (Test-Path $exe.FullName) { throw "the uninstaller left seekr.exe behind" }
+          "uninstalled cleanly"
+
+      - name: Check for Updates can reach GitHub (must pass for tag builds)
+        shell: pwsh
+        run: |
+          $o = .\target\release\seekr-cli.exe update-check 2>&1 | Out-String
+          $o
+          # "No update has been published yet" is a good answer: GitHub was reached and has no release.
+          if ($o -match 'state: "fail"' -and $o -notmatch 'No update has been published yet') { throw "Check for Updates could not reach GitHub" }
+
+      - name: Update download test against the real public releases repository
         continue-on-error: true
         shell: pwsh
         run: |
-          .\target\release\seekr-cli.exe update-check
           .\target\release\seekr-cli.exe update-download "$env:RUNNER_TEMP\upd"
           if ($LASTEXITCODE -ne 0) { throw "update download failed" }
 
-      - name: Package
+      - name: Package the installer
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force out | Out-Null
-          Copy-Item target\release\seekr.exe out\seekr.exe
-          Compress-Archive -Path out\seekr.exe -DestinationPath out\seekr.zip
-          Copy-Item target\release\seekr-cli.exe out\seekr-cli.exe
-          $h = (Get-FileHash out\seekr.exe -Algorithm SHA256).Hash.ToLower()
-          "$h  seekr.exe" | Out-File -Encoding ascii -NoNewline out\seekr.exe.sha256
-          "version $env:SEEKR_VERSION, seekr.exe sha256 $h"
+          $setup = Get-ChildItem target\release\bundle\nsis\*-setup.exe | Select-Object -First 1
+          Copy-Item $setup.FullName out\Seekr-Setup.exe
+          $h = (Get-FileHash out\Seekr-Setup.exe -Algorithm SHA256).Hash.ToLower()
+          "version $env:SEEKR_VERSION, Seekr-Setup.exe sha256 $h"
+
+      - name: Sign the installer and check the signature with the key built into the app (tag builds only)
+        if: env.IS_TAG == 'true'
+        shell: pwsh
+        env:
+          SEEKR_SIGNING_KEY: ${{ secrets.SEEKR_SIGNING_KEY }}
+        run: |
+          .\target\release\seekr-cli.exe sign out\Seekr-Setup.exe
+          if ($LASTEXITCODE -ne 0) { throw "signing failed" }
+          .\target\release\seekr-cli.exe verify out\Seekr-Setup.exe out\Seekr-Setup.exe.sig
+          if ($LASTEXITCODE -ne 0) { throw "the signature does not match the public key built into the app" }
+          # a changed file must be refused
+          Copy-Item out\Seekr-Setup.exe "$env:RUNNER_TEMP\tampered-setup.exe"
+          [System.IO.File]::AppendAllText("$env:RUNNER_TEMP\tampered-setup.exe", "x")
+          .\target\release\seekr-cli.exe verify "$env:RUNNER_TEMP\tampered-setup.exe" out\Seekr-Setup.exe.sig
+          if ($LASTEXITCODE -eq 0) { throw "a tampered file was accepted" }
+          "signature OK, tampered copy refused"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: seekr-windows
+          name: seekr-installer
           path: |
-            out/seekr.exe
-            out/seekr.zip
-            out/seekr-cli.exe
-            out/seekr.exe.sha256
+            out/Seekr-Setup.exe
+            out/Seekr-Setup.exe.sig
             screenshot.png
           retention-days: 30
+
+      - name: Create a DRAFT release (never published by CI)
+        if: env.IS_TAG == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $passed = (Select-String -Path tests.log -Pattern 'test result: ok\. (\d+) passed' | ForEach-Object { [int]$_.Matches[0].Groups[1].Value } | Measure-Object -Sum).Sum
+          $prev = git describe --tags --abbrev=0 --match 'v*' "$env:GITHUB_REF_NAME^" 2>$null
+          if ($prev) { $log = git log "$prev..$env:GITHUB_SHA" --pretty='- %s' } else { $log = git log -20 --pretty='- %s' }
+          $bench = if (Test-Path bench.log) { (Get-Content bench.log -Raw).Trim() } else { "speed test did not run" }
+          $notes = @"
+          ## What changed
+          $($log -join "`n")
+
+          ## What the build checked
+          - $passed automated tests passed on real Windows and NTFS.
+          - The app started and stayed running for 40 seconds, and a second start left exactly one process.
+          - The installer installed it, it appeared in the Start menu and in Settings > Apps, the installed app ran, and the uninstaller removed it cleanly.
+          - The installer is signed; the signature matches the key built into the app, and a changed copy is refused.
+          - Check for Updates reached GitHub.
+          - Speed test on the runner's C:\Windows:
+          ``````
+          $bench
+          ``````
+
+          ## Not tested by hand
+          The tray icon, the global hotkey, Rename/Delete/Open on real files, exFAT and USB drives, and a real in-app update install, and installing over a running copy.
+          "@
+          $notes = ($notes -split "`n" | ForEach-Object { $_.TrimStart() }) -join "`n"
+          Set-Content -Path notes.md -Value $notes -Encoding utf8
+          gh release create $env:GITHUB_REF_NAME out/Seekr-Setup.exe out/Seekr-Setup.exe.sig --draft --verify-tag --title "Seekr $env:SEEKR_VERSION" --notes-file notes.md
