@@ -15,12 +15,18 @@ jobs:
   build:
     runs-on: windows-latest
     env:
-      SEEKR_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && substr(github.ref_name, 1) || format('1.0.{0}', github.run_number) }}
       IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Work out the version
+        shell: pwsh
+        run: |
+          if ($env:IS_TAG -eq 'true') { $v = $env:GITHUB_REF_NAME.Substring(1) } else { $v = "1.0.$env:GITHUB_RUN_NUMBER" }
+          "SEEKR_VERSION=$v" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "version: $v"
 
       - name: Release guard (tag builds only)
         if: env.IS_TAG == 'true'
