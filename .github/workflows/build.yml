@@ -47,8 +47,16 @@ jobs:
           cargo test --release --lib --tests 2>&1 | Tee-Object -FilePath tests.log
           if ($LASTEXITCODE -ne 0) { throw "tests failed" }
 
-      - name: Build seekr.exe
-        run: cargo build --release --features custom-protocol --bin seekr --bin seekr-cli
+      - name: Build the app and its Windows installer
+        shell: pwsh
+        run: |
+          npm install -g @tauri-apps/cli@2
+          Set-Content -Path tauri-version.json -Value ('{"version":"' + $env:SEEKR_VERSION + '"}')
+          tauri build --bundles nsis --config tauri-version.json
+          if ($LASTEXITCODE -ne 0) { throw "tauri build failed" }
+          cargo build --release --bin seekr-cli
+          if ($LASTEXITCODE -ne 0) { throw "seekr-cli build failed" }
+          Get-ChildItem target\release\bundle\nsis | ForEach-Object { "{0}  {1:N0} bytes" -f $_.Name, $_.Length }
 
       - name: Check that seekr.exe has no helper DLL
         shell: pwsh
@@ -87,6 +95,35 @@ jobs:
           Get-ChildItem "$env:APPDATA\app.seekr.desktop" -ErrorAction SilentlyContinue | ForEach-Object { "saved: " + $_.Name + "  " + $_.Length }
           Stop-Process -Id $p.Id -Force
 
+      - name: Install, start, find in Start menu and Settings > Apps, uninstall (real installer)
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem target\release\bundle\nsis\*-setup.exe | Select-Object -First 1
+          if (-not $setup) { throw "no installer was built" }
+          $p = Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "installer exit code $($p.ExitCode)" }
+          $reg = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object { $_.DisplayName -like 'Seekr*' } | Select-Object -First 1
+          if (-not $reg) { throw "no entry in Settings > Apps" }
+          "Settings > Apps entry: $($reg.DisplayName) $($reg.DisplayVersion)"
+          $lnk = Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter '*Seekr*.lnk' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $lnk) { throw "no Start menu entry" }
+          "Start menu entry: $($lnk.FullName)"
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\Seekr" -Recurse -Filter 'seekr.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { throw "seekr.exe was not installed" }
+          $app = Start-Process -FilePath $exe.FullName -PassThru
+          Start-Sleep -Seconds 15
+          if ($app.HasExited) { throw "the installed app closed by itself, exit code $($app.ExitCode)" }
+          "installed app is running: $($exe.FullName)"
+          Stop-Process -Id $app.Id -Force
+          Start-Sleep -Seconds 2
+          $un = ($reg.UninstallString -replace '"','')
+          $u = Start-Process -FilePath $un -ArgumentList '/S' -Wait -PassThru
+          Start-Sleep -Seconds 5
+          $left = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object { $_.DisplayName -like 'Seekr*' }
+          if ($left) { throw "the uninstaller left its Settings > Apps entry" }
+          if (Test-Path $exe.FullName) { throw "the uninstaller left seekr.exe behind" }
+          "uninstalled cleanly"
+
       - name: Check for Updates can reach GitHub (must pass for tag builds)
         shell: pwsh
         run: |
@@ -101,42 +138,38 @@ jobs:
           .\target\release\seekr-cli.exe update-download "$env:RUNNER_TEMP\upd"
           if ($LASTEXITCODE -ne 0) { throw "update download failed" }
 
-      - name: Package
+      - name: Package the installer
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force out | Out-Null
-          Copy-Item target\release\seekr.exe out\seekr.exe
-          Compress-Archive -Path out\seekr.exe -DestinationPath out\seekr.zip
-          Copy-Item target\release\seekr-cli.exe out\seekr-cli.exe
-          $h = (Get-FileHash out\seekr.exe -Algorithm SHA256).Hash.ToLower()
-          "$h  seekr.exe" | Out-File -Encoding ascii -NoNewline out\seekr.exe.sha256
-          "version $env:SEEKR_VERSION, seekr.exe sha256 $h"
+          $setup = Get-ChildItem target\release\bundle\nsis\*-setup.exe | Select-Object -First 1
+          Copy-Item $setup.FullName out\Seekr-Setup.exe
+          $h = (Get-FileHash out\Seekr-Setup.exe -Algorithm SHA256).Hash.ToLower()
+          "version $env:SEEKR_VERSION, Seekr-Setup.exe sha256 $h"
 
-      - name: Sign seekr.exe and check the signature with the key built into the app (tag builds only)
+      - name: Sign the installer and check the signature with the key built into the app (tag builds only)
         if: env.IS_TAG == 'true'
         shell: pwsh
         env:
           SEEKR_SIGNING_KEY: ${{ secrets.SEEKR_SIGNING_KEY }}
         run: |
-          .\target\release\seekr-cli.exe sign out\seekr.exe
+          .\target\release\seekr-cli.exe sign out\Seekr-Setup.exe
           if ($LASTEXITCODE -ne 0) { throw "signing failed" }
-          .\target\release\seekr-cli.exe verify out\seekr.exe out\seekr.exe.sig
+          .\target\release\seekr-cli.exe verify out\Seekr-Setup.exe out\Seekr-Setup.exe.sig
           if ($LASTEXITCODE -ne 0) { throw "the signature does not match the public key built into the app" }
           # a changed file must be refused
-          Copy-Item out\seekr.exe "$env:RUNNER_TEMP\tampered.exe"
-          [System.IO.File]::AppendAllText("$env:RUNNER_TEMP\tampered.exe", "x")
-          .\target\release\seekr-cli.exe verify "$env:RUNNER_TEMP\tampered.exe" out\seekr.exe.sig
+          Copy-Item out\Seekr-Setup.exe "$env:RUNNER_TEMP\tampered-setup.exe"
+          [System.IO.File]::AppendAllText("$env:RUNNER_TEMP\tampered-setup.exe", "x")
+          .\target\release\seekr-cli.exe verify "$env:RUNNER_TEMP\tampered-setup.exe" out\Seekr-Setup.exe.sig
           if ($LASTEXITCODE -eq 0) { throw "a tampered file was accepted" }
           "signature OK, tampered copy refused"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: seekr-windows
+          name: seekr-installer
           path: |
-            out/seekr.exe
-            out/seekr.zip
-            out/seekr-cli.exe
-            out/seekr.exe.sha256
+            out/Seekr-Setup.exe
+            out/Seekr-Setup.exe.sig
             screenshot.png
           retention-days: 30
 
@@ -156,8 +189,9 @@ jobs:
 
           ## What the build checked
           - $passed automated tests passed on real Windows and NTFS.
-          - seekr.exe has no helper DLL, started and stayed running for 40 seconds, and a second start left exactly one process.
-          - seekr.exe is signed; the signature matches the key built into the app, and a changed copy is refused.
+          - The app started and stayed running for 40 seconds, and a second start left exactly one process.
+          - The installer installed it, it appeared in the Start menu and in Settings > Apps, the installed app ran, and the uninstaller removed it cleanly.
+          - The installer is signed; the signature matches the key built into the app, and a changed copy is refused.
           - Check for Updates reached GitHub.
           - Speed test on the runner's C:\Windows:
           ``````
@@ -165,8 +199,8 @@ jobs:
           ``````
 
           ## Not tested by hand
-          The tray icon, the global hotkey, Rename/Delete/Open on real files, exFAT and USB drives, and a real in-app update install.
+          The tray icon, the global hotkey, Rename/Delete/Open on real files, exFAT and USB drives, and a real in-app update install, and installing over a running copy.
           "@
           $notes = ($notes -split "`n" | ForEach-Object { $_.TrimStart() }) -join "`n"
           Set-Content -Path notes.md -Value $notes -Encoding utf8
-          gh release create $env:GITHUB_REF_NAME out/seekr.exe out/seekr.exe.sig out/seekr.exe.sha256 out/seekr.zip --draft --verify-tag --title "Seekr $env:SEEKR_VERSION" --notes-file notes.md
+          gh release create $env:GITHUB_REF_NAME out/Seekr-Setup.exe out/Seekr-Setup.exe.sig --draft --verify-tag --title "Seekr $env:SEEKR_VERSION" --notes-file notes.md

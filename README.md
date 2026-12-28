@@ -2,7 +2,7 @@
 
 A Windows file search app: very fast search over every connected drive (NTFS and exFAT), with a dark mint look.
 
-- `seekr.exe` is one standalone program. It needs the WebView2 runtime that Windows 10 and 11 already include.
+- Seekr is an installed app: a Windows installer (`Seekr-Setup.exe`) puts it in the Start menu and in Settings > Apps, and it needs nothing else installed (the WebView2 runtime is bundled in the installer). There is no portable exe or zip, by design.
 - `src/` holds the engine (index, search, scanning, saved indexes, live updates, drives, updater), the window and a command-line tool (`seekr-cli`). `frontend/` is the window's look.
 - The HTTP search page is off by default. To switch it on set `"http_enabled": true` in `settings.json` (in `%APPDATA%\app.seekr.desktop`).
 - The approved look is in [`docs/seekr-mockup.html`](docs/seekr-mockup.html) (open it in a browser, it is clickable). The plan and decisions are in [`docs/PLAN-AND-DECISIONS.md`](docs/PLAN-AND-DECISIONS.md).
@@ -11,10 +11,10 @@ A Windows file search app: very fast search over every connected drive (NTFS and
 
 The app is built only on GitHub's Windows runner (MSVC). The exe is never built on Linux.
 
-1. Open a pull request. The workflow `.github/workflows/build.yml` runs the tests, builds, checks the exe has no extra DLL, runs a speed test on `C:\Windows`, starts the app for 40 seconds with a screenshot, and checks that a second start leaves one process.
+1. Open a pull request. The workflow `.github/workflows/build.yml` runs the tests, builds the app and installer, checks the app has no extra DLL, runs a speed test on `C:\Windows`, starts the app for 40 seconds with a screenshot, and checks that a second start leaves one process.
 2. The build files are an Actions artifact only. Nothing is committed to the repo and nothing is published.
 3. Releases are made from a version tag, only when Morris says "release". Tag the latest commit on `main` whose tests passed, for example `git tag v1.0.9 <sha> && git push origin v1.0.9`.
-4. The tag build refuses to run unless the commit is on `main`, its tests passed, the tag has no release yet, and the secret `SEEKR_SIGNING_KEY` is set. It then tests, builds, signs `seekr.exe` (Ed25519, `seekr.exe.sig`), checks the signature against the public key built into the app (and that a changed copy is refused), checks that Check for Updates can reach GitHub, and creates a **draft** release with `seekr.exe`, `seekr.exe.sig`, `seekr.exe.sha256` and `seekr.zip`. The notes list what changed and what was tested, with numbers.
+4. The tag build refuses to run unless the commit is on `main`, its tests passed, the tag has no release yet, and the secret `SEEKR_SIGNING_KEY` is set. It then tests, builds the installer, installs it on the runner (checks the Start menu entry and the Settings > Apps entry, runs the installed app, uninstalls it and checks nothing is left), signs the installer (Ed25519, `Seekr-Setup.exe.sig`), checks the signature against the public key built into the app (and that a changed copy is refused), checks that Check for Updates can reach GitHub, and creates a **draft** release with only `Seekr-Setup.exe` and `Seekr-Setup.exe.sig`. The notes list what changed and what was tested, with numbers.
 5. CI never publishes. Morris approves the draft and publishes it by hand. A published release is never replaced; a problem is fixed in a new, higher version.
 
 The private signing key exists only as the GitHub secret `SEEKR_SIGNING_KEY` (64 hex characters). The public key is in `src/sign.rs`. `seekr-cli sign`, `sign-pubkey` and `verify` use it.
