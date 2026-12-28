@@ -23,13 +23,14 @@ Local checks on Linux work for the engine and tests: install `libwebkit2gtk-4.1-
 
 ## Updates inside the app
 
-Settings > Check for Updates (also Tools > Check for Updates, and Options > Updates). Nothing is checked automatically; the user clicks.
+Settings > Check for Updates (also Options > Updates). Nothing is checked automatically; the user clicks.
 
-- It reads the latest release of this repo (`offclmmt29/seekr`). The repo must be public for this to work.
-- It downloads `seekr.exe` and checks the size, the `MZ` header and the SHA-256 from `seekr.exe.sha256`. The hash comes from the same release, so it proves the download is intact, not who made it.
-- To install, the running exe is renamed to `seekr.exe.old`, the new one is copied in (rolled back on failure), and the new copy starts with `--wait-for <pid>`, waits for the old one to exit, then deletes the `.old` file.
+- It reads the latest published release of this repo (`offclmmt29/seekr`, which must be public) and downloads `Seekr-Setup.exe` and `Seekr-Setup.exe.sig`.
+- The app checks the signature against the public key built into it. A file signed with any other key, or changed after signing, is refused and nothing is installed. A release with no signature file is refused too.
+- Before installing, the settings (saved searches and options, the `.json` files) are copied to `%APPDATA%\app.seekr.desktop\backup\` (the last 3 backups are kept). The search index is not backed up; it is rebuilt.
+- The installer then runs silently over the installed app and Seekr starts again. If anything fails before the installer starts (download, signature, backup), the current version is untouched and the error is shown.
 - The index and settings in `%APPDATA%\app.seekr.desktop` are kept.
-- Closing the window hides Seekr in the tray. If an old copy is still in the tray, a newly started exe just wakes it. Use the tray icon > Exit before starting a new exe by hand.
+- Closing the window hides Seekr in the tray. Use the tray icon > Exit to close it completely.
 
 ## Not tested by hand yet
 
