@@ -54,6 +54,12 @@ fn rebuild_index(app: Engine) { app.rebuild() }
 fn full_path(window: tauri::Window, app: Engine, row: usize) -> Option<String> { app.full_path(window.label(), row) }
 
 #[tauri::command(async)]
+fn error_details(app: tauri::AppHandle) -> String {
+    let dir = app.path().app_data_dir().unwrap_or_default();
+    seekr_engine::errorlog::details(&dir, update::VERSION, &seekr_engine::errorlog::private_names())
+}
+
+#[tauri::command(async)]
 fn update_status(up: State<Arc<Updater>>) -> UpdateInfo { up.info() }
 
 #[tauri::command(async)]
