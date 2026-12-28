@@ -12,7 +12,7 @@ A fast Windows file search app for every drive (NTFS and exFAT). Installed app, 
 4. Workflow fixes (this list): in progress
    - [x] CLAUDE.md and PLAN.md
    - [x] Faster builds (tests on every change, installer only for releases)
-   - [ ] Settings page: current version, Check/Install update, clear messages, Copy error details
+   - [x] Settings > Updates: version, Check/Install, clear messages (already there); Copy error details added
    - [ ] Public releases repo; code repo private; updater points at the releases repo
 5. Release 1.1.0 (draft built from main; waiting for Morris's OK to publish)
 

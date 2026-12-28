@@ -106,7 +106,10 @@ impl Updater {
 
     fn set(&self, f: impl FnOnce(&mut UpdateInfo)) { f(&mut self.info.lock().unwrap()) }
 
-    fn fail(&self, msg: String) { self.set(|i| { i.state = "fail".into(); i.error = msg; }) }
+    fn fail(&self, msg: String) {
+        if let Some(data) = self.dir.parent() { crate::errorlog::record(data, &format!("update: {msg}")); }
+        self.set(|i| { i.state = "fail".into(); i.error = msg; })
+    }
 
     fn busy(&self) -> bool { matches!(self.info().state.as_str(), "checking" | "dl" | "installing") }
 
