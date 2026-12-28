@@ -280,7 +280,7 @@ function drawUpdates() {
   $('#ov').className = 'show';
   $('#ov').innerHTML = `<div class="dlg" style="width:640px"><div class="dh">Options<span data-go="main">&#10005;</span></div>${tabs('s')}<div class="db">
  <div class="upd"><div style="display:flex;align-items:center"><div><div class="hint" style="margin:0 0 2px">Seekr version ${esc(cur)}</div>${body}</div><div style="margin-left:auto;white-space:nowrap;padding-left:16px">${pill}</div></div></div>
- <div class="df" style="padding:12px 0 0;border:0">${btns}</div></div>
+ <div class="df" style="padding:12px 0 0;border:0"><button class="btn" data-upd="copyerr">Copy error details</button><span style="flex:1"></span>${btns}</div></div>
  <div class="df"><button class="btn" data-go="main">Cancel</button><button class="btn pri" data-go="main">OK</button></div></div>`;
 }
 
@@ -493,6 +493,13 @@ document.addEventListener('click', async (e) => {
   const upd = t.closest('[data-upd]');
   if (upd) {
     const k = upd.dataset.upd;
+    if (k === 'copyerr') {
+      let label = 'Copied. Paste it into the chat.';
+      try { await navigator.clipboard.writeText(await call('error_details')); } catch (err) { label = 'Couldn’t copy'; }
+      upd.textContent = label;
+      setTimeout(() => { if (st.screen === 'settings') drawUpdates(); }, 2500);
+      return;
+    }
     try {
       if (k === 'check') await call('update_check');
       else if (k === 'install') await call('update_install');

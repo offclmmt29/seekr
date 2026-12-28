@@ -54,6 +54,12 @@ fn rebuild_index(app: Engine) { app.rebuild() }
 fn full_path(window: tauri::Window, app: Engine, row: usize) -> Option<String> { app.full_path(window.label(), row) }
 
 #[tauri::command(async)]
+fn error_details(app: tauri::AppHandle) -> String {
+    let dir = app.path().app_data_dir().unwrap_or_default();
+    seekr_engine::errorlog::details(&dir, update::VERSION, &seekr_engine::errorlog::private_names())
+}
+
+#[tauri::command(async)]
 fn update_status(up: State<Arc<Updater>>) -> UpdateInfo { up.info() }
 
 #[tauri::command(async)]
@@ -205,9 +211,11 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
-            search, rows, statuses, set_drive_enabled, get_settings, set_auto_include, set_bookmarks, rebuild_index, full_path, full_paths, update_status, update_check, update_cancel, update_install, new_window, exit_app, delete_rows, rename_row, set_hotkey, shell
+            search, rows, statuses, set_drive_enabled, get_settings, set_auto_include, set_bookmarks, rebuild_index, full_path, full_paths, update_status, error_details, update_check, update_cancel, update_install, new_window, exit_app, delete_rows, rename_row, set_hotkey, shell
         ])
         .setup(|app| {
+            let data_dir = app.path().app_data_dir()?;
+            std::panic::set_hook(Box::new(move |info| seekr_engine::errorlog::record(&data_dir, &format!("crash: {info}"))));
             let engine = Seekr::new(app.path().app_data_dir()?);
             engine.start();
             let (http_on, port) = {
