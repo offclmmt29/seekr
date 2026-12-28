@@ -9,7 +9,7 @@ Seekr is an installed Windows file-search app (Tauri 2 + Rust). Windows only. In
 - Pull requests that only change `docs/` or `*.md` skip the build.
 
 ## Release
-- Only when Morris says "release". Change `RELEASE_VERSION` (one line, e.g. `1.1.1`) in a pull request. Merging it to main starts the build, which makes a DRAFT release in the public repo `offclmmt29/seekr-releases` (`Seekr-Setup.exe` + `.sha256`), using the secret `RELEASES_TOKEN`. The code repo is private. CI never publishes; Morris approves, then it is published by hand.
+- Only when Morris says "release". Change `RELEASE_VERSION` (one line, e.g. `1.1.1`) in a pull request. Merging it to main starts the build, which makes a DRAFT release in the public repo `offclmmt29/seekr-releases` (`Seekr-Setup.exe` + `.sha256`), using the secret `RELEASE_TOKEN`. The code repo is private. CI never publishes; Morris approves, then it is published by hand.
 - Never replace a published release. Fix problems in a new, higher version.
 - Never commit exe, zip or other build files. No `dist/`.
 
