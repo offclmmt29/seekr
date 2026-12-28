@@ -5,7 +5,6 @@ pub mod live;
 pub mod manager;
 pub mod query;
 pub mod scan;
-pub mod sign;
 pub mod server;
 pub mod store;
 pub mod update;
