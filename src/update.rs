@@ -1,10 +1,12 @@
 //! Updating Seekr from inside the app.
 //!
-//! Seekr asks the public releases repository for its latest release, downloads `seekr.exe` from it,
-//! checks the download against the `seekr.exe.sha256` file published next to it, swaps it in for the
-//! running exe and starts the new one. The index and settings live in the app data folder and are not touched.
+//! Seekr asks the public releases repository for its latest release and downloads its installer
+//! (`Seekr-Setup.exe`). The installer must carry a signature (`Seekr-Setup.exe.sig`) made with the project's
+//! private key; the app checks it against the public key built into it and refuses anything else. Before
+//! installing, the settings are copied to a backup folder. The installer then runs silently over the installed
+//! app and Seekr starts again. If anything fails before the installer starts, the current version is untouched.
+//! The index and settings live in the app data folder, which the installer never touches.
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,7 +34,7 @@ pub struct UpdateInfo {
 }
 
 #[derive(Clone, Debug)]
-struct Found { version: String, exe_url: String, sha_url: String, size: u64 }
+struct Found { version: String, setup_url: String, sig_url: String, size: u64 }
 
 pub struct Updater {
     info: Mutex<UpdateInfo>,
@@ -42,6 +44,8 @@ pub struct Updater {
     dir: PathBuf,
     /// Only the real releases repository is trusted for downloads; tests point this at a local server.
     strict: bool,
+    /// Public key (hex) that downloads must be signed with. Tests use their own key.
+    key: String,
 }
 
 fn parse_ver(s: &str) -> Option<Vec<u64>> {
@@ -80,7 +84,10 @@ fn explain(e: ureq::Error) -> String {
 }
 
 impl Updater {
-    pub fn new(dir: PathBuf, api: String) -> Arc<Updater> {
+    pub fn new(dir: PathBuf, api: String) -> Arc<Updater> { Self::with_key(dir, api, crate::sign::PUBLIC_KEY_HEX.to_string()) }
+
+    /// Like `new`, with another public key to check signatures against (for tests).
+    pub fn with_key(dir: PathBuf, api: String, key: String) -> Arc<Updater> {
         let strict = api == default_api();
         Arc::new(Updater {
             info: Mutex::new(UpdateInfo { state: "idle".into(), current: VERSION.into(), ..Default::default() }),
@@ -89,6 +96,7 @@ impl Updater {
             api,
             dir,
             strict,
+            key,
         })
     }
 
@@ -110,13 +118,13 @@ impl Updater {
         let asset = |name: &str| -> Option<(String, u64)> {
             v["assets"].as_array()?.iter().find(|a| a["name"] == name).and_then(|a| Some((a["browser_download_url"].as_str()?.to_string(), a["size"].as_u64().unwrap_or(0))))
         };
-        let (exe_url, size) = asset("seekr.exe").ok_or("The latest release has no seekr.exe.")?;
-        let (sha_url, _) = asset("seekr.exe.sha256").ok_or("The latest release has no seekr.exe.sha256 file to check the download against.")?;
+        let (setup_url, size) = asset("Seekr-Setup.exe").ok_or("The latest release has no installer (Seekr-Setup.exe).")?;
+        let (sig_url, _) = asset("Seekr-Setup.exe.sig").ok_or("The latest release has no signature file, so Seekr will not install it.")?;
         if self.strict {
             let ok = format!("https://github.com/{REPO}/releases/download/");
-            if !exe_url.starts_with(&ok) || !sha_url.starts_with(&ok) { return Err("The release points to a download that Seekr doesn't trust.".into()); }
+            if !setup_url.starts_with(&ok) || !sig_url.starts_with(&ok) { return Err("The release points to a download that Seekr doesn't trust.".into()); }
         }
-        Ok(Found { version: tag.trim_start_matches(['v', 'V']).to_string(), exe_url, sha_url, size })
+        Ok(Found { version: tag.trim_start_matches(['v', 'V']).to_string(), setup_url, sig_url, size })
     }
 
     /// Looks for a newer version and waits for the answer.
@@ -157,31 +165,24 @@ impl Updater {
     pub fn download_now(&self) -> Result<PathBuf, String> {
         let f = self.found.lock().unwrap().clone().ok_or("There is no update to download. Check for updates first.")?;
         std::fs::create_dir_all(&self.dir).map_err(|e| format!("Can't create the update folder ({e})."))?;
-        let part = self.dir.join("seekr-new.exe.part");
-        let fin = self.dir.join("seekr-new.exe");
+        let part = self.dir.join("Seekr-Setup.exe.part");
+        let fin = self.dir.join("Seekr-Setup.exe");
         let _ = std::fs::remove_file(&part);
         let _ = std::fs::remove_file(&fin);
         self.cancel.store(false, Ordering::Relaxed);
         self.set(|i| { i.state = "dl".into(); i.error.clear(); i.done = 0; i.size = f.size; });
 
         let result = (|| -> Result<(), String> {
-            let wanted = {
-                let t = agent().get(&f.sha_url).call().map_err(explain)?.into_string().map_err(|e| format!("Couldn't read the checksum file ({e})."))?;
-                let w = t.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
-                if w.len() != 64 || !w.bytes().all(|b| b.is_ascii_hexdigit()) { return Err("The checksum file in the release is not valid.".into()); }
-                w
-            };
-            let resp = agent().get(&f.exe_url).call().map_err(explain)?;
+            let sig = agent().get(&f.sig_url).call().map_err(explain)?.into_string().map_err(|e| format!("Couldn't read the signature file ({e})."))?;
+            let resp = agent().get(&f.setup_url).call().map_err(explain)?;
             let mut rd = resp.into_reader();
             let mut out = std::fs::File::create(&part).map_err(|e| format!("Can't write the update file ({e})."))?;
-            let (mut hash, mut buf, mut total) = (Sha256::new(), vec![0u8; 64 * 1024], 0u64);
-            let mut head = [0u8; 2];
+            let (mut all, mut buf, mut total) = (Vec::new(), vec![0u8; 64 * 1024], 0u64);
             loop {
                 if self.cancel.load(Ordering::Relaxed) { return Err("cancelled".into()); }
                 let n = rd.read(&mut buf).map_err(|e| format!("The download was interrupted ({e})."))?;
                 if n == 0 { break; }
-                if total == 0 { head = [buf[0], *buf.get(1).unwrap_or(&0)]; }
-                hash.update(&buf[..n]);
+                all.extend_from_slice(&buf[..n]);
                 out.write_all(&buf[..n]).map_err(|e| format!("Can't write the update file ({e})."))?;
                 total += n as u64;
                 self.set(|i| i.done = total);
@@ -189,9 +190,8 @@ impl Updater {
             out.flush().map_err(|e| format!("Can't write the update file ({e})."))?;
             drop(out);
             if f.size > 0 && total != f.size { return Err(format!("The download is incomplete ({total} of {} bytes).", f.size)); }
-            if &head != b"MZ" { return Err("The downloaded file is not a Windows program.".into()); }
-            let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-            if got != wanted { return Err("The download is damaged: its checksum does not match. Nothing was installed.".into()); }
+            if !all.starts_with(b"MZ") { return Err("The downloaded file is not a Windows program.".into()); }
+            crate::sign::verify_with(&self.key, &all, &sig).map_err(|_| "The download is not signed by Seekr, or it was changed. Nothing was installed.".to_string())?;
             std::fs::rename(&part, &fin).map_err(|e| format!("Can't finish the update file ({e})."))
         })();
 
@@ -223,40 +223,61 @@ impl Updater {
             let Ok(new) = me.download_now() else { return };
             me.set(|i| i.state = "installing".into());
             let cur = match std::env::current_exe() { Ok(c) => c, Err(e) => return me.fail(format!("Can't find where Seekr is installed ({e}).")) };
-            if let Err(e) = install_files(&cur, &new) { return me.fail(e); }
-            match std::process::Command::new(&cur).arg("--wait-for").arg(std::process::id().to_string()).spawn() {
-                Ok(_) => restart(),
-                Err(e) => me.fail(format!("The update is installed, but Seekr could not start again ({e}). Please start it yourself.")),
+            let data = me.dir.parent().map(Path::to_path_buf).unwrap_or_else(|| me.dir.clone());
+            if let Err(e) = backup_settings(&data) { return me.fail(e); }
+            match run_installer(&new, &cur) {
+                Ok(()) => restart(),
+                Err(e) => me.fail(e),
             }
         });
     }
 }
 
-/// Puts `new` in place of the (possibly running) exe `current`. Windows lets a running exe be renamed but not
-/// overwritten, so the old one is moved aside first. On any failure the old one is put back.
-pub fn install_files(current: &Path, new: &Path) -> Result<(), String> {
-    let old = old_name(current);
-    let dir = current.parent().map_or_else(String::new, |d| d.display().to_string());
-    let _ = std::fs::remove_file(&old);
-    std::fs::rename(current, &old).map_err(|e| format!("Seekr can't replace itself in {dir} ({e}). Move seekr.exe to a folder you can write to, then try again."))?;
-    if let Err(e) = std::fs::copy(new, current) {
-        let _ = std::fs::remove_file(current);
-        let _ = std::fs::rename(&old, current);
-        return Err(format!("Couldn't put the new version in place ({e}). Your current version was kept."));
+/// Copies the settings (saved searches and options) to `<data>/backup/<version>-<time>/` and keeps the last 3.
+/// The search index is not copied: it is rebuilt from the drives.
+pub fn backup_settings(data: &Path) -> Result<PathBuf, String> {
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let root = data.join("backup");
+    let dest = root.join(format!("{VERSION}-{stamp}"));
+    std::fs::create_dir_all(&dest).map_err(|e| format!("Couldn't back up your settings, so nothing was installed ({e})."))?;
+    if let Ok(rd) = std::fs::read_dir(data) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_file() && p.extension().is_some_and(|x| x == "json") {
+                std::fs::copy(&p, dest.join(e.file_name())).map_err(|e| format!("Couldn't back up your settings, so nothing was installed ({e})."))?;
+            }
+        }
     }
-    let _ = std::fs::remove_file(new);
-    Ok(())
+    let mut old: Vec<PathBuf> = std::fs::read_dir(&root).map(|r| r.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect()).unwrap_or_default();
+    old.sort_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
+    while old.len() > 3 { let _ = std::fs::remove_dir_all(old.remove(0)); }
+    Ok(dest)
 }
 
-pub fn old_name(exe: &Path) -> PathBuf {
-    let mut n = exe.file_name().map(|s| s.to_os_string()).unwrap_or_default();
-    n.push(".old");
-    exe.with_file_name(n)
+/// Runs the installer silently over the installed app, then starts Seekr again once it has finished.
+/// The caller closes this copy right after, so the installer can replace its files.
+pub fn run_installer(setup: &Path, current: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let line = format!(r#"/C start /wait "" "{}" /S & start "" "{}" --wait-for {}"#, setup.display(), current.display(), std::process::id());
+        std::process::Command::new("cmd.exe").raw_arg(line).creation_flags(0x0800_0000).spawn()
+            .map(|_| ()).map_err(|e| format!("Couldn't start the installer ({e}). Your current version was kept."))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (setup, current);
+        Err("Updates can only be installed on Windows.".into())
+    }
 }
 
-/// At start: remove the leftover copy of the previous version.
+/// Kept so an older leftover `seekr.exe.old` from the previous kind of update is removed.
 pub fn clean_old() {
-    if let Ok(exe) = std::env::current_exe() { let _ = std::fs::remove_file(old_name(&exe)); }
+    if let Ok(exe) = std::env::current_exe() {
+        let mut n = exe.file_name().map(|s| s.to_os_string()).unwrap_or_default();
+        n.push(".old");
+        let _ = std::fs::remove_file(exe.with_file_name(n));
+    }
 }
 
 /// A freshly updated Seekr starts with `--wait-for <pid>` so the old copy has closed before this one
