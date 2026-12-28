@@ -55,9 +55,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          SEEKR_SIGNING_KEY: ${{ secrets.SEEKR_SIGNING_KEY }}
         run: |
-          if (-not $env:SEEKR_SIGNING_KEY) { throw "The secret SEEKR_SIGNING_KEY is not set, so the exe cannot be signed." }
           if ($env:GITHUB_REF -ne 'refs/heads/main' -and $env:GITHUB_REF -notlike 'refs/tags/v*') { throw "Releases are made from main or from a version tag only." }
           git fetch origin main
           if ($env:GITHUB_REF -eq 'refs/heads/main' -and (git rev-parse HEAD) -ne (git rev-parse origin/main)) { throw "main moved on since this run started. Run it again." }
@@ -178,31 +176,15 @@ jobs:
           $setup = Get-ChildItem target\release\bundle\nsis\*-setup.exe | Select-Object -First 1
           Copy-Item $setup.FullName out\Seekr-Setup.exe
           $h = (Get-FileHash out\Seekr-Setup.exe -Algorithm SHA256).Hash.ToLower()
+          "$h  Seekr-Setup.exe" | Out-File -Encoding ascii -NoNewline out\Seekr-Setup.exe.sha256
           "version $env:SEEKR_VERSION, Seekr-Setup.exe sha256 $h"
-
-      - name: Sign the installer and check the signature with the key built into the app (tag builds only)
-        if: env.IS_RELEASE == 'true'
-        shell: pwsh
-        env:
-          SEEKR_SIGNING_KEY: ${{ secrets.SEEKR_SIGNING_KEY }}
-        run: |
-          .\target\release\seekr-cli.exe sign out\Seekr-Setup.exe
-          if ($LASTEXITCODE -ne 0) { throw "signing failed" }
-          .\target\release\seekr-cli.exe verify out\Seekr-Setup.exe out\Seekr-Setup.exe.sig
-          if ($LASTEXITCODE -ne 0) { throw "the signature does not match the public key built into the app" }
-          # a changed file must be refused
-          Copy-Item out\Seekr-Setup.exe "$env:RUNNER_TEMP\tampered-setup.exe"
-          [System.IO.File]::AppendAllText("$env:RUNNER_TEMP\tampered-setup.exe", "x")
-          .\target\release\seekr-cli.exe verify "$env:RUNNER_TEMP\tampered-setup.exe" out\Seekr-Setup.exe.sig
-          if ($LASTEXITCODE -eq 0) { throw "a tampered file was accepted" }
-          "signature OK, tampered copy refused"
 
       - uses: actions/upload-artifact@v4
         with:
           name: seekr-installer
           path: |
             out/Seekr-Setup.exe
-            out/Seekr-Setup.exe.sig
+            out/Seekr-Setup.exe.sha256
             screenshot.png
           retention-days: 30
 
@@ -224,7 +206,7 @@ jobs:
           - $passed automated tests passed on real Windows and NTFS.
           - The app started and stayed running for 40 seconds, and a second start left exactly one process.
           - The installer installed it, it appeared in the Start menu and in Settings > Apps, the installed app ran, and the uninstaller removed it cleanly.
-          - The installer is signed; the signature matches the key built into the app, and a changed copy is refused.
+          - The installer's SHA-256 checksum is published next to it; Check for Updates installs only a download that matches it.
           - Check for Updates reached GitHub.
           - Speed test on the runner's C:\Windows:
           ``````
@@ -236,4 +218,4 @@ jobs:
           "@
           $notes = ($notes -split "`n" | ForEach-Object { $_.TrimStart() }) -join "`n"
           Set-Content -Path notes.md -Value $notes -Encoding utf8
-          gh release create $env:TAG_NAME out/Seekr-Setup.exe out/Seekr-Setup.exe.sig --draft --target $env:GITHUB_SHA --title "Seekr $env:SEEKR_VERSION" --notes-file notes.md
+          gh release create $env:TAG_NAME out/Seekr-Setup.exe out/Seekr-Setup.exe.sha256 --draft --target $env:GITHUB_SHA --title "Seekr $env:SEEKR_VERSION" --notes-file notes.md

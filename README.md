@@ -14,10 +14,8 @@ The app is built only on GitHub's Windows runner (MSVC). The exe is never built 
 1. Open a pull request. The workflow `.github/workflows/build.yml` runs the tests, builds the app and installer, checks the app has no extra DLL, runs a speed test on `C:\Windows`, starts the app for 40 seconds with a screenshot, and checks that a second start leaves one process.
 2. The build files are an Actions artifact only. Nothing is committed to the repo and nothing is published.
 3. Releases are made only when Morris says "release". The usual way: a pull request that changes the file `RELEASE_VERSION` (one line, for example `1.1.0`). When it is merged to `main`, the build starts by itself, runs its own tests, and makes the DRAFT release. A release build with no valid version stops right away with a `RELEASE ERROR`. Two other ways run the same checks: push a tag such as `v1.1.0` (the Builder session can't push tags), or Actions > Run workflow with a version typed in. A draft release creates its tag only when it is published.
-4. A release build refuses to run unless the commit is on `main`, its tests passed, the tag has no release yet, and the secret `SEEKR_SIGNING_KEY` is set. It then tests, builds the installer, installs it on the runner (checks the Start menu entry and the Settings > Apps entry, runs the installed app, uninstalls it and checks nothing is left), signs the installer (Ed25519, `Seekr-Setup.exe.sig`), checks the signature against the public key built into the app (and that a changed copy is refused), checks that Check for Updates can reach GitHub, and creates a **draft** release with only `Seekr-Setup.exe` and `Seekr-Setup.exe.sig`. The notes list what changed and what was tested, with numbers.
+4. A release build refuses to run unless the commit is on `main`, its tests passed, the tag has no release yet. It then tests, builds the installer, installs it on the runner (checks the Start menu entry and the Settings > Apps entry, runs the installed app, uninstalls it and checks nothing is left), writes the installer's SHA-256 checksum, checks that Check for Updates can reach GitHub, and creates a **draft** release with only `Seekr-Setup.exe` and `Seekr-Setup.exe.sha256`. The notes list what changed and what was tested, with numbers.
 5. CI never publishes. Morris approves the draft and publishes it by hand. A published release is never replaced; a problem is fixed in a new, higher version.
-
-The private signing key exists only as the GitHub secret `SEEKR_SIGNING_KEY` (64 hex characters). The public key is in `src/sign.rs`. `seekr-cli sign`, `sign-pubkey` and `verify` use it.
 
 Local checks on Linux work for the engine and tests: install `libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libsoup-3.0-dev`, then `cargo check --release --tests --bins` and `cargo test --release --tests`.
 
@@ -25,10 +23,10 @@ Local checks on Linux work for the engine and tests: install `libwebkit2gtk-4.1-
 
 Settings > Check for Updates (also Options > Updates). Nothing is checked automatically; the user clicks.
 
-- It reads the latest published release of this repo (`offclmmt29/seekr`, which must be public) and downloads `Seekr-Setup.exe` and `Seekr-Setup.exe.sig`.
-- The app checks the signature against the public key built into it. A file signed with any other key, or changed after signing, is refused and nothing is installed. A release with no signature file is refused too.
+- It reads the latest published release of this repo (`offclmmt29/seekr`, which must be public) from `api.github.com` and downloads `Seekr-Setup.exe` and `Seekr-Setup.exe.sha256` from `https://github.com/offclmmt29/seekr/releases/download/` only, always over HTTPS. A release that points anywhere else is not trusted.
+- The installer is installed only if its SHA-256 matches the published checksum. On a mismatch, a missing checksum file, or a file that is not a Windows program, nothing is installed and the current version keeps working. The checksum comes from the same release, so it proves the download is complete and unchanged, not who made it; there is no signing.
 - Before installing, the settings (saved searches and options, the `.json` files) are copied to `%APPDATA%\app.seekr.desktop\backup\` (the last 3 backups are kept). The search index is not backed up; it is rebuilt.
-- The installer then runs silently over the installed app and Seekr starts again. If anything fails before the installer starts (download, signature, backup), the current version is untouched and the error is shown.
+- The installer then runs silently over the installed app and Seekr starts again. If anything fails before the installer starts (download, checksum, backup), the current version is untouched and the error is shown.
 - The index and settings in `%APPDATA%\app.seekr.desktop` are kept.
 - Closing the window hides Seekr in the tray. Use the tray icon > Exit to close it completely.
 
