@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub const REPO: &str = "offclmmt29/seekr";
+pub const REPO: &str = "offclmmt29/seekr-releases";
 /// The version of this build. The build workflow sets SEEKR_VERSION; a plain `cargo build` uses Cargo.toml.
 pub const VERSION: &str = match option_env!("SEEKR_VERSION") {
     Some(v) => v,

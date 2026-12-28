@@ -23,7 +23,7 @@ Local checks on Linux work for the engine and tests: install `libwebkit2gtk-4.1-
 
 Settings > Check for Updates (also Options > Updates). Nothing is checked automatically; the user clicks.
 
-- It reads the latest published release of this repo (`offclmmt29/seekr`, which must be public) from `api.github.com` and downloads `Seekr-Setup.exe` and `Seekr-Setup.exe.sha256` from `https://github.com/offclmmt29/seekr/releases/download/` only, always over HTTPS. A release that points anywhere else is not trusted.
+- It reads the latest published release of the public releases repository (`offclmmt29/seekr-releases`, which holds only the released installers) from `api.github.com` and downloads `Seekr-Setup.exe` and `Seekr-Setup.exe.sha256` from `https://github.com/offclmmt29/seekr-releases/releases/download/` only, always over HTTPS. A release that points anywhere else is not trusted.
 - The installer is installed only if its SHA-256 matches the published checksum. On a mismatch, a missing checksum file, or a file that is not a Windows program, nothing is installed and the current version keeps working. The checksum comes from the same release, so it proves the download is complete and unchanged, not who made it; there is no signing.
 - Before installing, the settings (saved searches and options, the `.json` files) are copied to `%APPDATA%\app.seekr.desktop\backup\` (the last 3 backups are kept). The search index is not backed up; it is rebuilt.
 - The installer then runs silently over the installed app and Seekr starts again. If anything fails before the installer starts (download, checksum, backup), the current version is untouched and the error is shown.
