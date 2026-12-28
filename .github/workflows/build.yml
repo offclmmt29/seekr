@@ -218,13 +218,8 @@ jobs:
           GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
         run: |
           $passed = (Select-String -Path tests.log -Pattern 'test result: ok\. (\d+) passed' | ForEach-Object { [int]$_.Matches[0].Groups[1].Value } | Measure-Object -Sum).Sum
-          $prev = git describe --tags --abbrev=0 --match 'v*' "$env:GITHUB_SHA^" 2>$null
-          if ($prev) { $log = git log "$prev..$env:GITHUB_SHA" --pretty='- %s' } else { $log = git log -20 --pretty='- %s' }
           $bench = if (Test-Path bench.log) { (Get-Content bench.log -Raw).Trim() } else { "speed test did not run" }
           $notes = @"
-          ## What changed
-          $($log -join "`n")
-
           ## What the build checked
           - $passed automated tests passed on real Windows and NTFS.
           - The app started and stayed running for 40 seconds, and a second start left exactly one process.
