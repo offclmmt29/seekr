@@ -135,7 +135,8 @@ jobs:
         run: |
           $o = .\target\release\seekr-cli.exe update-check 2>&1 | Out-String
           $o
-          if ($o -match 'state: "fail"') { throw "Check for Updates could not reach GitHub" }
+          # "No update has been published yet" is a good answer: GitHub was reached and has no release.
+          if ($o -match 'state: "fail"' -and $o -notmatch 'No update has been published yet') { throw "Check for Updates could not reach GitHub" }
 
       - name: Update download test against the real public releases repository
         continue-on-error: true
