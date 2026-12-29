@@ -16,7 +16,7 @@ const st = {
   sels: [], all: false, foc: null, anc: null, kb: false, ren: null,
   del: null, props: null,
   flt: { cat: 'all', size: 'any', date: 'any' },
-  settings: { auto_include: true, bookmarks: [], hotkey_enabled: true, hotkey: 'Ctrl+Alt+S' },
+  settings: { auto_include: true, bookmarks: [], hotkey_enabled: true, hotkey: 'Ctrl+Alt+S', excluded: [] },
   drives: [], bmSel: 0, error: '', info: '', dismissed: {}, rev: 0,
   upd: { state: 'idle', current: '' },
   hkrec: false, hkwarn: '', showStatus: true, showPreview: false, pvKey: '',
@@ -230,12 +230,25 @@ function saveView() {
   try { localStorage.setItem('seekr-view', JSON.stringify({ s: st.showStatus, p: st.showPreview })); } catch (e) { /* not saved */ }
 }
 
+// Saving the list rebuilds the indexes, so the change shows in the results.
+async function setExcluded(list) {
+  st.settings.excluded = list;
+  drawOverlay();
+  await call('set_excluded', { folders: list });
+  setTimeout(poll, 300);
+}
+
 async function saveBookmarks() { await call('set_bookmarks', { bookmarks: saved() }); }
+
+function togglePreview() {
+  st.showPreview = !st.showPreview; st.pvKey = ''; saveView(); drawStatus(); drawRows(true);
+  $('#pvt').title = (st.showPreview ? 'Hide' : 'Show') + ' preview pane';
+}
 
 async function menuAction(id) {
   if (id.startsWith('t:')) { $(id.slice(2)).classList.toggle('on'); runSearch(); return; }
   if (id === 'v:status') { st.showStatus = !st.showStatus; saveView(); drawStatus(); return; }
-  if (id === 'v:preview') { st.showPreview = !st.showPreview; st.pvKey = ''; saveView(); drawStatus(); drawRows(true); return; }
+  if (id === 'v:preview') return togglePreview();
   if (id === 'new') return call('new_window');
   if (id === 'close') return win.close();
   if (id === 'exit') return call('exit_app');
@@ -278,7 +291,7 @@ function drawUpdates() {
     fail: btn('check', 'Check for updates') + (u.latest ? btn('install', 'Retry', 1) : ''),
   }[u.state] || '';
   $('#ov').className = 'show';
-  $('#ov').innerHTML = `<div class="dlg" style="width:640px"><div class="dh">Options<span data-go="main">&#10005;</span></div>${tabs('s')}<div class="db">
+  $('#ov').innerHTML = `<div class="dlg opt"><div class="dh">Options<span data-go="main">&#10005;</span></div>${tabs('s')}<div class="db">
  <div class="upd"><div style="display:flex;align-items:center"><div><div class="hint" style="margin:0 0 2px">Seekr version ${esc(cur)}</div>${body}</div><div style="margin-left:auto;white-space:nowrap;padding-left:16px">${pill}</div></div></div>
  <div class="df" style="padding:12px 0 0;border:0"><button class="btn" data-upd="copyerr">Copy error details</button><span style="flex:1"></span>${btns}</div></div>
  <div class="df"><button class="btn" data-go="main">Cancel</button><button class="btn pri" data-go="main">OK</button></div></div>`;
@@ -318,15 +331,16 @@ function drawOverlay() {
         : '<span class="ok">● Up to date</span>';
       return `<tr class="${dim ? 'off' : ''}"><td><div class="chk" style="margin:0" data-drive="${esc(d.key)}"><i class="${d.enabled ? '' : 'off'}">${d.enabled ? '&#10003;' : ''}</i></div></td><td>${esc(d.id)}</td><td>${esc(d.label)}</td><td>${d.removable ? 'Removable' : 'Fixed disk'}${d.total_bytes ? ' · ' + bytes(d.total_bytes) : ''}</td><td><span class="fs ${d.fs.toLowerCase() === 'exfat' ? 'exfat' : ''}">${esc(d.fs)}</span></td><td>${esc(d.method)}</td><td>${d.connected ? d.files.toLocaleString() : '—'}</td><td>${status}</td></tr>`;
     }).join('') || '<tr><td colspan="8" style="color:#7f869a">No drives found.</td></tr>';
-    ov.innerHTML = `<div class="dlg" style="width:800px"><div class="dh">Options<span data-go="main">&#10005;</span></div>${tabs('o')}<div class="db">
+    ov.innerHTML = `<div class="dlg opt"><div class="dh">Options<span data-go="main">&#10005;</span></div>${tabs('o')}<div class="db">
  <div class="chk" id="auto"><i class="${s.auto_include ? '' : 'off'}">${s.auto_include ? '&#10003;' : ''}</i>Automatically include new drives (removable disks, HDDs and SSDs)</div>
  <table><tr><th></th><th>Drive</th><th>Label</th><th>Type</th><th>File system</th><th>Index method</th><th>Files</th><th>Status</th></tr>${rowsHtml}</table>
- <div class="hint">exFAT has no change journal. Seekr keeps a saved index, watches the drive while it is connected, and re-checks changed folders when it is reconnected.</div></div>
+ <div class="hint">exFAT has no change journal. Seekr keeps a saved index, watches the drive while it is connected, and re-checks changed folders when it is reconnected.</div>
+ <div style="margin-top:16px"><b>Excluded folders</b><div class="hint" style="margin:2px 0 8px">Seekr skips these folders and everything inside them.</div><div class="bml exl">${s.excluded.length ? s.excluded.map((x, i) => `<div>${esc(x)}<span class="x" data-exdel="${i}" title="Remove">&#10005;</span></div>`).join('') : '<div style="color:#7f869a">No excluded folders.</div>'}</div><button class="btn" data-act="exadd" style="margin-top:8px">Add folder…</button></div></div>
  <div class="df"><button class="btn" data-act="rebuild">Rebuild Index</button><span style="flex:1"></span><button class="btn pri" data-go="main">OK</button></div></div>`;
   } else if (st.screen === 'general') {
     const s = st.settings;
     ov.className = 'show';
-    ov.innerHTML = `<div class="dlg" style="width:640px"><div class="dh">Options<span data-go="main">&#10005;</span></div>${tabs('g')}<div class="db">
+    ov.innerHTML = `<div class="dlg opt"><div class="dh">Options<span data-go="main">&#10005;</span></div>${tabs('g')}<div class="db">
  <div class="chk" data-hk="toggle" style="cursor:pointer"><i class="${s.hotkey_enabled ? '' : 'off'}">${s.hotkey_enabled ? '&#10003;' : ''}</i>Show Seekr with a global hotkey</div>
  <div class="hkrow ${st.hkrec ? 'rec' : ''}" style="${s.hotkey_enabled ? '' : 'opacity:.5'}">${st.hkrec ? '<span style="color:var(--ac)">Press the new shortcut…</span><button class="btn" style="margin-left:auto" data-hk="cancel">Cancel</button>' : `<span>${hkParts().map((k) => `<kbd class="k">${esc(k)}</kbd>`).join('')}</span><button class="btn" style="margin-left:auto" data-hk="change">Change</button>`}</div>
  ${st.hkwarn ? `<div class="hint" style="color:#ffd79a">${esc(st.hkwarn)}</div>` : ''}
@@ -450,6 +464,7 @@ async function confirmDelete() {
 // ---------- events ----------
 document.addEventListener('click', async (e) => {
   const t = e.target;
+  if (t.closest('#pvt')) { togglePreview(); return; }
   const cat = t.closest('[data-cat]');
   if (cat) { st.flt.cat = cat.dataset.cat; selClear(); runSearch(); return; }
   const mn = t.closest('[data-mn]');
@@ -508,6 +523,8 @@ document.addEventListener('click', async (e) => {
     setTimeout(refreshUpdates, 150);
     return;
   }
+  const exdel = t.closest('[data-exdel]');
+  if (exdel) { const list = st.settings.excluded.filter((_, i) => i !== +exdel.dataset.exdel); await setExcluded(list); return; }
   const drive = t.closest('[data-drive]');
   if (drive) {
     const d = st.drives.find((x) => x.key === drive.dataset.drive);
@@ -530,6 +547,10 @@ document.addEventListener('click', async (e) => {
     if (k === 'goto' && list[st.bmSel]) { $('#q').value = list[st.bmSel].query; await openScreen('main'); selClear(); runSearch(); }
     else if (k === 'add') { list.push({ name: $('#q').value || 'Current search', query: $('#q').value }); st.bmSel = list.length - 1; await saveBookmarks(); drawOverlay(); }
     else if (k === 'del' && list.length) { list.splice(st.bmSel, 1); st.bmSel = 0; await saveBookmarks(); drawOverlay(); }
+    else if (k === 'exadd') {
+      const f = await call('pick_folder');
+      if (f && !st.settings.excluded.some((x) => x.toLowerCase() === f.toLowerCase())) await setExcluded([...st.settings.excluded, f]);
+    }
     else if (k === 'rebuild') { await call('rebuild_index'); setTimeout(poll, 300); }
     return;
   }
@@ -665,6 +686,8 @@ T.event.listen('focus-search', () => { $('#q').focus(); $('#q').select(); });
   try { const v = JSON.parse(localStorage.getItem('seekr-view') || '{}'); st.showStatus = v.s !== false; st.showPreview = !!v.p; } catch (e) { /* defaults */ }
   st.settings = await call('get_settings');
   st.drives = await call('statuses');
+  try { $('#ver').textContent = 'v' + (await call('update_status')).current; } catch (e) { /* no version shown */ }
+  $('#pvt').title = (st.showPreview ? 'Hide' : 'Show') + ' preview pane';
   await runSearch();
   setInterval(poll, 1000);
   setInterval(() => { if (st.screen === 'settings') refreshUpdates(); }, 400);

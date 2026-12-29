@@ -5,7 +5,7 @@
 //! compared with the index.
 use crate::index::*;
 use crate::manager::DriveState;
-use crate::scan::{list_folder, ms};
+use crate::scan::{is_excluded, list_folder, ms};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -51,6 +51,8 @@ enum Change {
 pub fn apply(drive: &DriveState, changed: HashSet<PathBuf>) {
     if drive.scanning.load(Ordering::Relaxed) { return; }
     let root = &drive.info.root;
+    let excluded = drive.excluded.read().unwrap().clone();
+    let changed: HashSet<PathBuf> = changed.into_iter().filter(|p| !is_excluded(p, &excluded)).collect();
 
     // 1. find the folders in the index and note what the index holds for them
     let mut folders: Vec<(u32, PathBuf, Vec<Known>)> = Vec::new();
@@ -112,9 +114,10 @@ pub fn apply(drive: &DriveState, changed: HashSet<PathBuf>) {
             Change::Update(id, size, mtime) => {
                 if let Some(e) = idx.entries.get_mut(id as usize) { e.size = size; e.mtime = mtime; }
             }
+            Change::Add(_, c, path) if c.is_dir && is_excluded(&path, &excluded) => {}
             Change::Add(parent, c, path) => {
                 let id = idx.push(parent, &c);
-                if c.is_dir { add_below(&mut idx, id, &path); }
+                if c.is_dir { add_below(&mut idx, id, &path, &excluded); }
             }
         }
     }
@@ -127,10 +130,11 @@ pub fn apply(drive: &DriveState, changed: HashSet<PathBuf>) {
 }
 
 /// A folder that appeared (created, copied or moved in) is read completely.
-fn add_below(idx: &mut DriveIndex, folder: u32, path: &Path) {
+fn add_below(idx: &mut DriveIndex, folder: u32, path: &Path, excluded: &[String]) {
     let mut todo = vec![(folder, path.to_path_buf())];
     while let Some((id, p)) = todo.pop() {
         for c in list_folder(&p) {
+            if c.is_dir && is_excluded(&p.join(&c.name), excluded) { continue; }
             let cid = idx.push(id, &c);
             if c.is_dir { todo.push((cid, p.join(&c.name))); }
         }

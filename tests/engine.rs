@@ -276,3 +276,17 @@ fn filter_bar_and_changes_made_by_the_app() {
     let st = app.statuses();
     assert!(st[0].rev >= 2, "the live-change counter should have moved: {}", st[0].rev);
 }
+
+#[test]
+fn excluded_folders_are_left_out() {
+    let t = tempfile::tempdir().unwrap();
+    make(t.path(), &["keep/a.txt", "skip/b.txt", "skip/deep/c.txt", "skipper/d.txt"]);
+    let skip = t.path().join("SKIP").to_string_lossy().replace('\\', "/");
+    let mut target = scan::Target::Own(DriveIndex::new(&t.path().to_string_lossy()));
+    scan::scan_excluding(t.path(), &mut target, None, &Default::default(), &Default::default(), &Default::default(), &[skip.clone()]);
+    let scan::Target::Own(idx) = target else { unreachable!() };
+    let o = Opts::default();
+    assert_eq!(found(&idx, "ext:txt", o), ["a.txt", "d.txt"]);
+    assert!(scan::is_excluded(&t.path().join("skip").join("deep"), &[skip.clone()]));
+    assert!(!scan::is_excluded(&t.path().join("skipper"), &[skip]));
+}

@@ -48,6 +48,16 @@ fn set_bookmarks(app: Engine, bookmarks: Vec<Bookmark>) {
 }
 
 #[tauri::command(async)]
+fn set_excluded(app: Engine, folders: Vec<String>) { app.set_excluded(folders) }
+
+/// Opens the Windows folder picker. Returns None when the person cancels.
+#[tauri::command(async)]
+fn pick_folder(app: tauri::AppHandle) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+    app.dialog().file().blocking_pick_folder().map(|p| p.to_string())
+}
+
+#[tauri::command(async)]
 fn rebuild_index(app: Engine) { app.rebuild() }
 
 #[tauri::command(async)]
@@ -210,8 +220,9 @@ fn main() {
         // Only one Seekr at a time: starting it again just brings the window back.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
-            search, rows, statuses, set_drive_enabled, get_settings, set_auto_include, set_bookmarks, rebuild_index, full_path, full_paths, update_status, error_details, update_check, update_cancel, update_install, new_window, exit_app, delete_rows, rename_row, set_hotkey, shell
+            search, rows, statuses, set_drive_enabled, get_settings, set_auto_include, set_bookmarks, set_excluded, pick_folder, rebuild_index, full_path, full_paths, update_status, error_details, update_check, update_cancel, update_install, new_window, exit_app, delete_rows, rename_row, set_hotkey, shell
         ])
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;

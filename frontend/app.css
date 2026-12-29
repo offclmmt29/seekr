@@ -43,7 +43,7 @@ mark{background:none;color:var(--ac);font-weight:600}
 #ov.show{display:flex}
 .dlg{background:#171a22;border:1px solid #2c3140;border-radius:12px;box-shadow:0 24px 70px rgba(0,0,0,.6);display:flex;flex-direction:column;max-width:94%}
 .dh{display:flex;align-items:center;padding:12px 16px;border-bottom:1px solid #22262f;font-weight:600}.dh span{margin-left:auto;color:#8e95a8;cursor:pointer;padding:0 6px}
-.db{padding:16px}.df{display:flex;gap:8px;justify-content:flex-end;padding:12px 16px;border-top:1px solid #22262f}
+.db{padding:16px;flex:1;overflow:auto;min-height:0}.df{display:flex;gap:8px;justify-content:flex-end;padding:12px 16px;border-top:1px solid #22262f}
 .btn{background:#222633;border:1px solid #2f3445;border-radius:8px;padding:6px 16px;cursor:pointer}.btn:hover{background:#2a2f40}.btn.pri{background:var(--ac);border-color:var(--ac);color:#06130e;font-weight:600}
 .chk{display:flex;gap:8px;align-items:center;margin-bottom:12px}.chk i{width:16px;height:16px;border-radius:4px;background:var(--ac);display:grid;place-items:center;color:#06130e;font:700 11px/1 sans-serif;font-style:normal}.chk i.off{background:none;border:1px solid #3a4054}
 table{width:100%;border-collapse:collapse;font-size:12px}th{text-align:left;color:#8e95a8;font-weight:500;padding:6px 8px;border-bottom:1px solid #2c3140}td{padding:8px;border-bottom:1px solid #1e222c;white-space:nowrap}
@@ -91,3 +91,5 @@ tr.off td{color:#6b7286}.ok{color:var(--ac)}.busy{color:var(--exfat)}.gone{color
 kbd.k{display:inline-block;border:1px solid #3a4054;border-bottom-width:2px;border-radius:6px;padding:3px 9px;background:#1a1d27;font:12px monospace;margin-right:4px}
 .hkrow{display:flex;align-items:center;gap:12px;padding:12px 14px;background:#1a1d27;border:1px solid #2c3140;border-radius:10px}.hkrow.rec{border-color:var(--ac)}.pr td:first-child{color:#8e95a8;width:110px}
 #pv{display:block}#pv[hidden]{display:none}
+.dlg.opt{width:800px;height:610px;max-height:94%}
+.exl{min-height:0;font-size:11px}.exl div{cursor:default;display:flex}.exl .x{margin-left:auto;color:#7f869a;cursor:pointer;padding-left:10px}.exl .x:hover{color:#ff7b86}
