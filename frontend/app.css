@@ -8,7 +8,7 @@ button,input,select{font:inherit;color:inherit}
 .logo{width:16px;height:16px;border-radius:5px;background:linear-gradient(135deg,var(--ac),#2b8cff);position:relative}
 .logo:after{content:"";position:absolute;left:4px;top:4px;width:5px;height:5px;border:2px solid #0e1015;border-radius:50%}
 .tb .t{flex:1;color:#aab0c0;font-size:12px}
-.wc{display:flex}.wc span{width:44px;height:34px;display:grid;place-items:center;color:#8e95a8}.wc span:hover{background:#222633}.wc span:last-child:hover{background:#c43b4b;color:#fff}
+.wc{display:flex}.wc span{width:46px;height:34px;display:grid;place-items:center;color:#d5d9e4}.wc span:hover{background:#1f2330}.wc svg{width:10px;height:10px;fill:none;stroke:currentColor;stroke-width:1}.wc span:last-child:hover{background:#c42b1c;color:#fff}
 .mb{display:flex;gap:2px;padding:4px 8px;background:#12141a;border-bottom:1px solid #1e222c}
 .mb button{background:none;border:0;padding:4px 10px;border-radius:6px;color:#c3c8d6;cursor:pointer}.mb button:hover{background:#1f2330}
 .sb{padding:12px 14px;display:flex;gap:10px;align-items:center;background:#12141a}
