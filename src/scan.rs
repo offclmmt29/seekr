@@ -87,8 +87,24 @@ fn pool() -> &'static rayon::ThreadPool {
     })
 }
 
+/// True when `path` is one of the excluded folders or inside one. Case is ignored and `/` equals `\`.
+pub fn is_excluded(path: &Path, excluded: &[String]) -> bool {
+    if excluded.is_empty() { return false; }
+    let norm = |s: &str| s.replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    let p = norm(&path.to_string_lossy());
+    excluded.iter().any(|e| {
+        let e = norm(e);
+        !e.is_empty() && (p == e || (p.starts_with(&e) && p[e.len()..].starts_with('\\')))
+    })
+}
+
 /// `current` is told which folder the scan is in, for the status bar.
 pub fn scan(root: &Path, target: &mut Target, prior: Option<&DriveIndex>, progress: &AtomicU64, current: &std::sync::Mutex<String>, cancel: &AtomicBool) -> Stats {
+    scan_excluding(root, target, prior, progress, current, cancel, &[])
+}
+
+/// Like `scan`, but folders in `excluded` (and everything inside them) are left out.
+pub fn scan_excluding(root: &Path, target: &mut Target, prior: Option<&DriveIndex>, progress: &AtomicU64, current: &std::sync::Mutex<String>, cancel: &AtomicBool, excluded: &[String]) -> Stats {
     let table = prior.map(|p| p.children_table());
     let root_time = ms(std::fs::metadata(root).and_then(|m| m.modified()));
     target.edit(|i| i.entries[0].mtime = root_time);
@@ -141,6 +157,7 @@ pub fn scan(root: &Path, target: &mut Target, prior: Option<&DriveIndex>, progre
                     _ => None,
                 };
                 for c in &kids {
+                    if c.is_dir && is_excluded(&w.path.join(&c.name), excluded) { continue; }
                     let id = idx.push(w.id, c);
                     if c.is_dir {
                         let saved_id = saved_dirs.as_ref().and_then(|m| m.get(&fold(&c.name)).copied());

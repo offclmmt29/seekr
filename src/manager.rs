@@ -30,11 +30,13 @@ pub struct Settings {
     /// Show Seekr with a key combination that works from anywhere.
     pub hotkey_enabled: bool,
     pub hotkey: String,
+    /// Folders Seekr leaves out of the index, with everything inside them.
+    pub excluded: Vec<String>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { auto_include: true, disabled: vec![], bookmarks: vec![], http_enabled: false, http_port: 8080, hotkey_enabled: true, hotkey: "Ctrl+Alt+S".into() }
+        Settings { auto_include: true, disabled: vec![], bookmarks: vec![], http_enabled: false, http_port: 8080, hotkey_enabled: true, hotkey: "Ctrl+Alt+S".into(), excluded: vec![] }
     }
 }
 
@@ -56,6 +58,8 @@ pub struct DriveState {
     pub cancel: AtomicBool,
     pub watcher: Mutex<Option<notify::RecommendedWatcher>>,
     pub watching: AtomicBool,
+    /// Copy of the excluded folders from the settings, for the scanner and the watcher.
+    pub excluded: RwLock<Vec<String>>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -240,6 +244,7 @@ impl Seekr {
                         cancel: AtomicBool::new(false),
                         watcher: Mutex::new(None),
                         watching: AtomicBool::new(false),
+                        excluded: RwLock::new(self.settings.read().unwrap().excluded.clone()),
                     });
                     self.drives.write().unwrap().push(d.clone());
                     if auto && !off { self.connect(&d); }
@@ -283,7 +288,8 @@ impl Seekr {
             let mut target = scan::Target::Own(DriveIndex::new(&root));
             {
                 let prior = d.index.read().unwrap();
-                scan::scan(&d.info.root, &mut target, Some(&prior), &d.progress, &d.current, &d.cancel);
+                let ex = d.excluded.read().unwrap().clone();
+                scan::scan_excluding(&d.info.root, &mut target, Some(&prior), &d.progress, &d.current, &d.cancel, &ex);
             }
             if d.cancel.load(Ordering::Relaxed) {
                 false
@@ -298,7 +304,8 @@ impl Seekr {
             *d.index.write().unwrap() = DriveIndex::new(&root);
             self.epoch.fetch_add(1, Ordering::Relaxed);
             let mut target = scan::Target::Live(&d.index);
-            scan::scan(&d.info.root, &mut target, None, &d.progress, &d.current, &d.cancel);
+            let ex = d.excluded.read().unwrap().clone();
+            scan::scan_excluding(&d.info.root, &mut target, None, &d.progress, &d.current, &d.cancel, &ex);
             !d.cancel.load(Ordering::Relaxed)
         };
         if finished {
@@ -329,6 +336,20 @@ impl Seekr {
         self.settings.write().unwrap().auto_include = on;
         self.save_settings();
         self.refresh_drives();
+    }
+
+    /// Replace the list of excluded folders, then rebuild the indexes so the change shows in the results.
+    pub fn set_excluded(self: &Arc<Self>, list: Vec<String>) {
+        let mut clean: Vec<String> = Vec::new();
+        for f in list {
+            let f = f.trim().to_string();
+            if !f.is_empty() && !clean.iter().any(|x| x.eq_ignore_ascii_case(&f)) { clean.push(f); }
+        }
+        if clean == self.settings.read().unwrap().excluded { return; }
+        self.settings.write().unwrap().excluded = clean.clone();
+        self.save_settings();
+        for d in self.drives.read().unwrap().iter() { *d.excluded.write().unwrap() = clean.clone(); }
+        self.rebuild();
     }
 
     /// Throw away the saved indexes and scan everything again.
